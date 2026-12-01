@@ -42,7 +42,7 @@ pub struct VoipConfig {
 pub struct VoipOutput {
   pub kind: i32,
   pub data: Option<Buffer>,
-  pub pcm: Option<Vec<i16>>,
+  pub pcm: Option<Int16Array>,
   pub address: Option<String>,
   pub event: Option<String>,
   pub timeout: Option<f64>,
@@ -142,7 +142,7 @@ impl CallEngine {
   }
 
   #[napi]
-  pub fn handle_mic_frame(&mut self, now: f64, pcm: Vec<i16>) -> napi::Result<()> {
+  pub fn handle_mic_frame(&mut self, now: f64, pcm: Int16Array) -> napi::Result<()> {
     self
       .inner
       .handle_input(as_millis(now, "now")?, Input::MicFrame(&pcm));
@@ -182,6 +182,10 @@ impl CallEngine {
   #[napi]
   pub fn poll_output(&mut self) -> VoipOutput {
     let output = self.inner.poll_output();
+    self.convert_output(output)
+  }
+
+  pub(crate) fn convert_output(&mut self, output: Output) -> VoipOutput {
     let result = match output {
       Output::Timeout(deadline) => {
         self.last_timeout = (deadline != NEVER).then_some(deadline as f64);
@@ -200,7 +204,10 @@ impl CallEngine {
         self.last_event_code = -1;
         VoipOutput {
           kind: OUT_TRANSMIT,
-          data: Some(Buffer::from(data.to_vec())),
+          data: Some(Buffer::from(match data.try_into_mut() {
+            Ok(data) => data.into(),
+            Err(data) => data.to_vec(),
+          })),
           pcm: None,
           address: None,
           event: None,
@@ -213,7 +220,7 @@ impl CallEngine {
         VoipOutput {
           kind: OUT_PLAYOUT,
           data: None,
-          pcm: Some(pcm),
+          pcm: Some(pcm.into()),
           address: None,
           event: None,
           timeout: None,
@@ -224,7 +231,10 @@ impl CallEngine {
         self.last_event_code = -1;
         VoipOutput {
           kind: OUT_ENCODED,
-          data: Some(Buffer::from(frame.data.to_vec())),
+          data: Some(Buffer::from(match frame.data.try_into_mut() {
+            Ok(data) => data.into(),
+            Err(data) => data.to_vec(),
+          })),
           pcm: None,
           address: None,
           event: None,
@@ -236,7 +246,7 @@ impl CallEngine {
         self.last_event_code = -1;
         VoipOutput {
           kind: OUT_VIDEO,
-          data: Some(Buffer::from(frame.data.to_vec())),
+          data: Some(Buffer::from(frame.data)),
           pcm: None,
           address: None,
           event: None,
@@ -284,6 +294,20 @@ impl CallEngine {
       }
     };
     result
+  }
+
+  #[napi]
+  pub fn poll_outputs(&mut self, max: u32) -> Vec<VoipOutput> {
+    let mut outputs = Vec::new();
+    for _ in 0..max.min(64) {
+      let output = self.poll_output();
+      let drained = output.kind == OUT_TIMEOUT;
+      outputs.push(output);
+      if drained {
+        break;
+      }
+    }
+    outputs
   }
 
   #[napi]

@@ -13,12 +13,13 @@ export declare class CallEngine {
   static create(config: VoipConfig): CallEngine
   start(now: number, wallclockMs: number): void
   handleRelayPacket(now: number, packet: Buffer): void
-  handleMicFrame(now: number, pcm: Array<number>): void
+  handleMicFrame(now: number, pcm: Int16Array): void
   handleEncodedAudio(now: number, payload: Buffer): void
   handleVideoFrame(now: number, frame: Buffer): void
   handleTimeout(now: number): void
   relayReconnected(now: number): void
   pollOutput(): VoipOutput
+  pollOutputs(max: number): Array<VoipOutput>
   mediaStats(): string
   pollTimeout(): number | null
   enableVideo(gated: boolean): boolean
@@ -61,6 +62,7 @@ export declare class NoiseXxHandshake {
 
 /** The JavaScript-facing relay channel. */
 export declare class RelayChannel {
+  pump(engine: CallEngine, nowMs: number): RelayPumpResult
   /** Dial the relay at `ip:port`. Nothing is sent until `pollTransmit` is drained. */
   constructor(ip: string, port: number)
   /** Feed a datagram from the relay. Returns an error text when the channel ended or failed. */
@@ -230,6 +232,11 @@ export interface PreKeyDecryptResult {
   usedPreKeyId?: number
 }
 
+export interface RelayPumpResult {
+  transmit: Array<Buffer>
+  outputs: Array<VoipOutput>
+}
+
 export declare function sessionDecryptPrekey(record: Buffer | undefined | null, ourIdentity: KeyPairIn, signedPreKey: KeyPairIn, preKey: KeyPairIn | undefined | null, msg: Buffer): PreKeyDecryptResult
 
 export declare function sessionDecryptPrekeyAsync(record: Buffer | undefined | null, ourIdentity: KeyPairIn, signedPreKey: KeyPairIn, preKey: KeyPairIn | undefined | null, msg: Buffer): Promise<PreKeyDecryptResult>
@@ -278,7 +285,7 @@ export interface VoipConfig {
 export interface VoipOutput {
   kind: number
   data?: Buffer
-  pcm?: Array<number>
+  pcm?: Int16Array
   address?: string
   event?: string
   timeout?: number

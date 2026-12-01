@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::voip::{CallEngine, VoipOutput};
 use anyhow::{anyhow, Result};
 use bytes::{Bytes, BytesMut};
 use napi::bindgen_prelude::*;
@@ -22,6 +23,7 @@ use rtc_sctp::{
   TransportConfig,
 };
 use rtc_shared::TransportProtocol;
+use wacore_voip::voip::Output;
 
 macro_rules! debug {
   ($($t:tt)*) => {{}};
@@ -459,6 +461,12 @@ pub struct RelayChannel {
   origin: Instant,
 }
 
+#[napi(object)]
+pub struct RelayPumpResult {
+  pub transmit: Vec<Buffer>,
+  pub outputs: Vec<VoipOutput>,
+}
+
 fn js_err(e: impl std::fmt::Display) -> napi::Error {
   napi::Error::from_reason(e.to_string())
 }
@@ -474,6 +482,48 @@ fn at(origin: Instant, now_ms: f64) -> napi::Result<Instant> {
 
 #[napi]
 impl RelayChannel {
+  #[napi]
+  pub fn pump(&mut self, engine: &mut CallEngine, now_ms: f64) -> napi::Result<RelayPumpResult> {
+    let now = at(self.origin, now_ms)?;
+    let mut result = RelayPumpResult {
+      transmit: Vec::new(),
+      outputs: Vec::new(),
+    };
+    for _ in 0..1000 {
+      let mut moved = false;
+      while let Some(packet) = self.stack.poll_transmit() {
+        result.transmit.push(Buffer::from(Vec::from(packet)));
+        moved = true;
+      }
+      while let Some(packet) = self.stack.poll_inbound() {
+        engine.core_mut().handle_input(
+          now_ms as u64,
+          wacore_voip::voip::Input::RelayPacket(&packet),
+        );
+        moved = true;
+      }
+      match engine.core_mut().poll_output() {
+        Output::Transmit(data) | Output::RetransmitVideo(data) => {
+          self.stack.write_media(now, &data).map_err(js_err)?;
+          moved = true;
+        }
+        output => {
+          let item = engine.convert_output(output);
+          if item.kind != 0 {
+            moved = true;
+            result.outputs.push(item);
+          }
+        }
+      }
+      if !moved {
+        break;
+      }
+    }
+    while let Some(packet) = self.stack.poll_transmit() {
+      result.transmit.push(Buffer::from(Vec::from(packet)));
+    }
+    Ok(result)
+  }
   /// Dial the relay at `ip:port`. Nothing is sent until `pollTransmit` is drained.
   #[napi(constructor)]
   pub fn new(ip: String, port: u16) -> napi::Result<RelayChannel> {
@@ -511,13 +561,21 @@ impl RelayChannel {
   /// The next datagram to send to the relay, if any.
   #[napi]
   pub fn poll_transmit(&mut self) -> Option<Buffer> {
-    self.stack.poll_transmit().map(|b| Buffer::from(b.to_vec()))
+    self
+      .stack
+      .poll_transmit()
+      .map(|b| Buffer::from(Vec::from(b)))
   }
 
   /// The next media message from the relay, if any.
   #[napi]
   pub fn poll_inbound(&mut self) -> Option<Buffer> {
-    self.stack.poll_inbound().map(|b| Buffer::from(b.to_vec()))
+    self.stack.poll_inbound().map(|b| {
+      Buffer::from(match b.try_into_mut() {
+        Ok(b) => b.into(),
+        Err(b) => b.to_vec(),
+      })
+    })
   }
 
   /// Milliseconds (on the caller's clock) when `handleTimeout` is due, or -1.

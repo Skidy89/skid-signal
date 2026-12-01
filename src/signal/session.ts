@@ -98,7 +98,7 @@ export class SessionCipher {
 
   encrypt(
     data: Bytes,
-  ): Promise<{ type: number; body: string; registrationId: number }> {
+  ): Promise<{ type: number; body: Buffer; registrationId: number }> {
     return queueJob(this.id, async () => {
       const rec = await this.storage.loadSession(this.id);
       if (!rec?.raw) throw new SessionError("No sessions");
@@ -116,7 +116,7 @@ export class SessionCipher {
       );
       return {
         type: out.msgType,
-        body: out.body.toString("binary"),
+        body: out.body,
         registrationId: out.registrationId,
       };
     });
