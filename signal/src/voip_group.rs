@@ -67,7 +67,19 @@ impl GroupSession {
     let bytes = unpack(&encoded).map_err(err)?;
     let node = unmarshal_ref(&bytes).map_err(err)?;
     match parse_group_invite_snapshot(&node).map_err(err)? {
-      Some(update) => self.apply(update),
+      Some(update) => {
+        if update.call_id != self.call_id {
+          return Err(err("offer belongs to another call"));
+        }
+        let result = self.state.apply_initial_offer_ack(update);
+        let name = match result {
+          GroupStateApply::Applied => "applied",
+          GroupStateApply::Stale => "stale",
+          GroupStateApply::IdentityMismatch => "identity-mismatch",
+          _ => "invalid",
+        };
+        self.summary(name)
+      }
       None => self.summary("stale"),
     }
   }
@@ -94,7 +106,9 @@ impl GroupSession {
     self.summary(name)
   }
 
-  fn summary(&self, applied: &str) -> napi::Result<String> {
+  fn summary(&mut self, applied: &str) -> napi::Result<String> {
+    let rekey_owed =
+      self.state.snapshot().is_some_and(|s| s.transaction_id > 0) && self.state.take_owed_rekey();
     let snapshot = self.state.snapshot();
     let recipients: Vec<String> = snapshot
       .into_iter()
@@ -116,7 +130,7 @@ impl GroupSession {
         j.to_string()
       })
       .collect();
-    Ok(serde_json::json!({"applied": applied, "transactionId": snapshot.map_or(0, |s| s.transaction_id), "media": snapshot.map_or("", |s| s.media.as_str()), "rekeyRequested": snapshot.is_some_and(|s| s.rekey_requested), "hasRelay": snapshot.is_some_and(|s| s.relay.is_some()), "epochRecipients": recipients, "members": members, "participants": snapshot.map(|s| serde_json::to_value(&s.participants).unwrap_or_default())}).to_string())
+    Ok(serde_json::json!({"applied": applied, "transactionId": snapshot.map_or(0, |s| s.transaction_id), "media": snapshot.map_or("", |s| s.media.as_str()), "rekeyRequested": snapshot.is_some_and(|s| s.rekey_requested), "rekeyOwed": rekey_owed, "hasRelay": snapshot.is_some_and(|s| s.relay.is_some()), "epochRecipients": recipients, "members": members, "participants": snapshot.map(|s| serde_json::to_value(&s.participants).unwrap_or_default())}).to_string())
   }
 
   #[napi(js_name = createEngine)]
