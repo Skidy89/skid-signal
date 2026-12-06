@@ -10,16 +10,7 @@ const split = (b: Buffer): KeyPair => ({
   privKey: b.subarray(0, 32),
   pubKey: b.subarray(32),
 });
-export const generateKeyPairs = (count: number): KeyPair[] => {
-  const pairs = native.generateKeyPairs(count);
-  const result: KeyPair[] = [];
-  for (let i = 0; i < count; i++) {
-    const privKey = pairs[i].privKey;
-    const pubKey = pairs[i].pubKey;
-    result.push({ privKey, pubKey });
-  }
-  return result;
-};
+export const generateKeyPairs = native.generateKeyPairs;
 
 export const generateKeyPair = (): KeyPair =>
   split(native.x25519GenerateKeyPair());

@@ -10,3 +10,5 @@ dist
 *.swp
 remember.txt
 *.js
+.wa-diff/
+/graphify-out/

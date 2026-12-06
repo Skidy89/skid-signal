@@ -19,7 +19,12 @@ export function extractIdentityFromPkmsg(
 export function pub33(key: Bytes): Buffer {
   const b = key;
   if (b.length === 33 && b[0] === KEY_TYPE) return b;
-  if (b.length === 32) return Buffer.concat([Buffer.from([KEY_TYPE]), b]);
+  if (b.length === 32) {
+    const prefixed = Buffer.allocUnsafe(33);
+    prefixed[0] = KEY_TYPE;
+    prefixed.set(b, 1);
+    return prefixed;
+  }
   throw new Error("Invalid public key");
 }
 

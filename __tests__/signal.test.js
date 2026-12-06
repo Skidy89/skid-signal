@@ -3,6 +3,17 @@ const {
   SenderKeyName, SenderKeyRecord, SenderKeyDistributionMessage,
   GroupSessionBuilder, GroupCipher, SessionRecord,
 } = require('../dist')
+const { pub33 } = require('../dist/signal/util')
+
+test('public key prefix keeps the input independent', () => {
+  const key = Buffer.alloc(32, 7)
+  const prefixed = pub33(key)
+  expect(prefixed).toEqual(Buffer.concat([Buffer.from([5]), key]))
+  key[0] = 9
+  expect(prefixed[1]).toBe(7)
+  expect(pub33(prefixed)).toBe(prefixed)
+  expect(() => pub33(Buffer.alloc(31))).toThrow('Invalid public key')
+})
 
 function makeStore(identity, registrationId, signed, preKeys = new Map()) {
   const sessions = new Map()
@@ -46,6 +57,10 @@ function makeBundle(identity, registrationId, signed, preKey) {
 }
 
 test('curve', () => {
+  const pairs = curve.generateKeyPairs(2)
+  expect(pairs).toHaveLength(2)
+  expect(pairs[0].pubKey).toHaveLength(33)
+  expect(pairs[0].privKey).toHaveLength(32)
   const a = curve.generateKeyPair(), b = curve.generateKeyPair()
   expect(curve.calculateAgreement(b.pubKey, a.privKey)).toEqual(curve.calculateAgreement(a.pubKey, b.privKey))
   const sig = curve.calculateSignature(a.privKey, Buffer.from('msg'))
