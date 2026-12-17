@@ -39,11 +39,11 @@ pub fn app_state_lthash(
   subtract: Vec<Buffer>,
   add: Vec<Buffer>,
 ) -> napi::Result<Buffer> {
-  if base.len() != 128
-    || subtract.iter().any(|item| item.len() != 128)
-    || add.iter().any(|item| item.len() != 128)
-  {
-    return Err(js_err("LTHash inputs must all be 128 bytes"));
+  // The items are value MACs (32 bytes); each one is expanded to 128 bytes with HKDF inside
+  // the hash, so only the base has to be 128 bytes. Requiring 128-byte items made every
+  // real call fail.
+  if base.len() != 128 {
+    return Err(js_err("LTHash base must be 128 bytes"));
   }
   let mut output = base.to_vec();
   WAPATCH_INTEGRITY.subtract_then_add_in_place(&mut output, &subtract, &add);
