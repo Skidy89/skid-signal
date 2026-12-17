@@ -328,3 +328,15 @@ test('claves publicas malformadas devuelven error en vez de cerrar el proceso', 
   }
   expect(() => native.calculateAgreement(Buffer.alloc(33, 0), a.privKey)).toThrow()
 })
+
+test('app state LTHash acepta MACs de 32 bytes y da el mismo hash que WhatsApp Web', () => {
+  const native = require('../native')
+  const out = native.appStateLthash(Buffer.alloc(128, 1), [Buffer.alloc(32, 2)], [Buffer.alloc(32, 3), Buffer.alloc(32, 4)])
+  expect(out.toString('hex')).toBe(
+    'e524596beb22b4eec54e95d42c310be567e1ffcfd1e68e2f6ba1f90f0d4e5ad3a14be5dda2f019f67b0f4ffdba124c87444364ee42d20b7bd5b42562a601199c88cc693a539e58e2aacb65683884ca7426ebf5b443818307bbadc1e1859fe623eea3f1fe219ceaadb25c03e00c0e20dd5dee967e150c7464c355233d93a99020'
+  )
+  expect(() => native.appStateLthash(Buffer.alloc(127), [], [])).toThrow()
+  expect(native.appStateExpandKeys(Buffer.alloc(32, 5)).patchMac.toString('hex')).toBe(
+    '1c4722420470e54e0cbc4786ff6cc9587fb0c4dfa51737b087bee2da985f6ce5'
+  )
+})
