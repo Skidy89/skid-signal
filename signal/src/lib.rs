@@ -43,7 +43,7 @@ fn pub32(b: &[u8]) -> napi::Result<[u8; 32]> {
     32 => b,
     _ => return Err(js_err("Invalid public key")),
   };
-  Ok(raw.try_into().unwrap())
+  raw.try_into().map_err(|_| js_err("Invalid public key"))
 }
 #[inline]
 fn clamp(k: &mut [u8; 32]) {
@@ -337,11 +337,10 @@ pub fn group_decrypt(record: Option<Buffer>, msg: Buffer) -> napi::Result<Decryp
 pub fn verify_signature(sig: Buffer, pub_key: Buffer, message: Buffer) -> napi::Result<bool> {
   let sig_array: &[u8; 64] = sig.as_ref().try_into().map_err(js_err)?;
 
-  Ok(
-    verify(pub_key.as_ref(), message.as_ref(), sig_array)
-      .map_err(js_err)
-      .unwrap(),
-  )
+  // A malformed public key (wrong length or version byte) can never verify. It used to
+  // reach `.unwrap()` here, and a panic across the napi boundary aborts the whole Node
+  // process, so a peer-supplied key could crash the app.
+  Ok(verify(pub_key.as_ref(), message.as_ref(), sig_array).unwrap_or(false))
 }
 
 #[napi]
@@ -357,7 +356,8 @@ pub fn generate_key_pair() -> napi::Result<CreateKeyPair> {
 
 #[napi]
 pub fn shared_secret(pub_key: Buffer, priv_key: Buffer) -> napi::Result<Buffer> {
-  let pub_key_scrubbed = scrub_pub_key(&pub_key).unwrap();
+  // returned as an error instead of `.unwrap()`, which aborted the process on a bad key
+  let pub_key_scrubbed = scrub_pub_key(&pub_key).map_err(js_err)?;
   if priv_key.len() != 32 {
     return Err(js_err("Private key must be 32 bytes"));
   }
@@ -380,11 +380,14 @@ pub fn sign_message(priv_key: Buffer, message: Buffer) -> napi::Result<Buffer> {
 
 #[napi]
 pub fn calculate_agreement(pub_key: Buffer, priv_key: Buffer) -> napi::Result<Buffer> {
-  let pk: [u8; 32] = pub_key.as_ref()[pub_key.len() - 32..]
-    .try_into()
-    .map_err(js_err)?;
-  let sk: [u8; 32] = priv_key.as_ref().try_into().map_err(js_err)?;
-  Ok(x25519(sk, pk).to_vec().into())
+  // `pub_key.len() - 32` underflowed for keys shorter than 32 bytes and the slice
+  // panicked (process abort). Same key checks as x25519_agree, including rejecting a
+  // low-order public key that forces an all-zero shared secret.
+  let shared = x25519(priv32(&priv_key)?, pub32(&pub_key)?);
+  if shared.iter().all(|&b| b == 0) {
+    return Err(js_err("Invalid public key"));
+  }
+  Ok(shared.to_vec().into())
 }
 
 #[napi]

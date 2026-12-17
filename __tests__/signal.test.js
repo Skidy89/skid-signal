@@ -315,3 +315,16 @@ test('direccion y registros manejan entradas invalidas y vacias', () => {
   expect(() => curve.createKeyPair(Buffer.alloc(31))).toThrow()
   expect(() => curve.verifySignature(Buffer.alloc(33), Buffer.alloc(0), Buffer.alloc(63))).toThrow()
 })
+
+test('claves publicas malformadas devuelven error en vez de cerrar el proceso', () => {
+  const native = require('../native')
+  const a = curve.generateKeyPair()
+  const sig = curve.calculateSignature(a.privKey, Buffer.from('msg'))
+  for (const badPub of [Buffer.alloc(0), Buffer.alloc(5), Buffer.alloc(31), Buffer.alloc(34), Buffer.concat([Buffer.from([0x09]), a.pubKey.subarray(1)])]) {
+    expect(native.verifySignature(sig, badPub, Buffer.from('msg'))).toBe(false)
+    expect(() => curve.verifySignature(badPub, Buffer.from('msg'), sig)).toThrow()
+    expect(() => native.calculateAgreement(badPub, a.privKey)).toThrow()
+    expect(() => native.sharedSecret(badPub, a.privKey)).toThrow()
+  }
+  expect(() => native.calculateAgreement(Buffer.alloc(33, 0), a.privKey)).toThrow()
+})
