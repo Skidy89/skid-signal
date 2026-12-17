@@ -1,4 +1,5 @@
 pub mod appstate;
+pub mod batch;
 pub mod binary;
 pub mod crypto;
 pub mod curve;
@@ -14,6 +15,7 @@ pub mod voip;
 pub mod voip_group;
 pub mod voip_relay;
 pub mod wire;
+pub mod wire_socket;
 pub mod x3dhra;
 use crate::curve::{generate_key_pair_int, shared_secret_int, sign, verify};
 use crate::group::SenderKeyRecord;

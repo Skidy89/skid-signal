@@ -2,6 +2,17 @@
 /* eslint-disable */
 
 /**
+ * A decoded WhatsApp stanza, in the same shape Baileys' `BinaryNode` uses,
+ * so code written against Baileys can take `WireSocket.receive()` output as is.
+ */
+export interface BinaryNode {
+  tag: string
+  attrs: { [key: string]: string }
+  content?: BinaryNode[] | string | Uint8Array
+}
+
+
+/**
  * Which binding artifact the generated loader actually loaded: `'native'` for
  * a native addon, otherwise the `platformArchABI` of the WASI flavor. Every
  * flavor napi-rs can build is listed, because `NAPI_RS_NATIVE_LIBRARY_PATH`
@@ -58,6 +69,12 @@ export declare class NoiseXxHandshake {
   buildClientHello(): Buffer
   readServerHelloAndBuildClientFinish(serverHello: Buffer): Buffer
   finish(): NoiseTransport
+  /**
+   * Finish the handshake straight into a `WireSocket`, the one-call-per-
+   * message transport (see `wire_socket.rs`), instead of a bare
+   * `NoiseTransport`.
+   */
+  finishSocket(): WireSocket
 }
 
 /** The JavaScript-facing relay channel. */
@@ -78,6 +95,50 @@ export declare class RelayChannel {
   handleTimeout(nowMs: number): string | null
   isOpen(): boolean
   close(nowMs: number): void
+}
+
+/**
+ * Post-handshake WhatsApp transport: frame buffer plus both Noise ciphers.
+ *
+ * Create it with `WireSocket.fromKeys(encKey, decKey)` when the handshake ran
+ * in JS (as in Baileys' `noise-handler.ts`, after `finishInit`), or with
+ * `NoiseXxHandshake.finishSocket()` when the handshake ran here.
+ */
+export declare class WireSocket {
+  /**
+   * Build the transport from the two 32-byte keys a finished Noise handshake
+   * yields. Both counters start at 0, as after Baileys' `finishInit`.
+   */
+  static fromKeys(encKey: Buffer, decKey: Buffer): WireSocket
+  /**
+   * Feed raw bytes from the WebSocket and get back every complete stanza
+   * they finish, decoded, as `{ tag, attrs, content }` objects. Bytes of a
+   * frame that is still incomplete stay buffered for the next call.
+   *
+   * Throws if a frame fails to decrypt or decode; the socket is unusable
+   * after that (the read counter no longer matches the server's).
+   */
+  receive(chunk: Uint8Array): Array<BinaryNode>
+  /**
+   * Like `receive`, but returns the decrypted, decompressed node bytes of
+   * each frame instead of objects, for a caller with its own node decoder.
+   */
+  receiveRaw(chunk: Uint8Array): Array<Buffer>
+  /**
+   * Encode, encrypt and frame one stanza. `node` is a Baileys-style
+   * `BinaryNode`: `tag` string, `attrs` object of strings (undefined/null
+   * values are skipped, like Baileys' encoder does), `content` either an
+   * array of child nodes, a `Buffer`/`Uint8Array`, a string, or absent.
+   * The result is ready for `ws.send`.
+   */
+  send(node: BinaryNode): Buffer
+  /**
+   * Encrypt and frame bytes that are already a packed node (format byte +
+   * node bytes, what `binaryMarshalNode`/Baileys' `encodeBinaryNode` return).
+   */
+  sendRaw(packed: Uint8Array): Buffer
+  /** Bytes of an incomplete frame still waiting for the rest. */
+  get buffered(): number
 }
 
 export declare function appStateContentMac(operation: number, data: Buffer, keyId: Buffer, key: Buffer): Buffer
@@ -105,6 +166,25 @@ export declare function calculateAgreement(pubKey: Buffer, privKey: Buffer): Buf
 export interface CreateKeyPair {
   pubKey: Buffer
   privKey: Buffer
+}
+
+export interface DecryptBatchIn {
+  /** Serialized record; `null`/absent when the store has none yet. */
+  record?: Buffer | null
+  /** That sender's ciphertexts, in the order they arrived. */
+  msgs: Array<Buffer>
+}
+
+export interface DecryptBatchMsg {
+  plaintext?: Buffer
+  error?: string
+}
+
+export interface DecryptBatchOut {
+  /** One result per input message, same order. */
+  results: Array<DecryptBatchMsg>
+  /** Record after the last successful message; `null` if none succeeded. */
+  newRecord?: Buffer
 }
 
 export interface DecryptResult {
@@ -158,6 +238,13 @@ export declare function groupCreateDistributionMessageAsync(record?: Buffer | un
 export declare function groupDecrypt(record: Buffer | undefined | null, msg: Buffer): DecryptResult
 
 export declare function groupDecryptAsync(record: Buffer | undefined | null, msg: Buffer): Promise<DecryptResult>
+
+/**
+ * Decrypt `skmsg` (SenderKeyMessage) ciphertexts for many group senders in
+ * one call. One entry per sender key (group + author), messages in arrival
+ * order.
+ */
+export declare function groupDecryptBatchAsync(senders: Array<DecryptBatchIn>): Promise<Array<DecryptBatchOut>>
 
 export declare function groupEncrypt(record: Buffer, plaintext: Buffer, legacyIterations?: boolean | undefined | null): GroupEncryptResult
 
@@ -244,6 +331,14 @@ export declare function sessionDecryptPrekeyAsync(record: Buffer | undefined | n
 export declare function sessionDecryptWhisper(record: Buffer, ourIdentityPub: Buffer, msg: Buffer): DecryptResult
 
 export declare function sessionDecryptWhisperAsync(record: Buffer, ourIdentityPub: Buffer, msg: Buffer): Promise<DecryptResult>
+
+/**
+ * Decrypt `msg`-type (WhisperMessage) ciphertexts for many sessions in one
+ * call. One entry per session, messages in arrival order. `pkmsg` still goes
+ * through `sessionDecryptPrekeyAsync`, because it needs the prekeys from the
+ * store and usually arrives alone.
+ */
+export declare function sessionDecryptWhisperBatchAsync(sessions: Array<DecryptBatchIn>, ourIdentityPub: Buffer): Promise<Array<DecryptBatchOut>>
 
 export declare function sessionEncrypt(record: Buffer, ourIdentityPub: Buffer, ourRegistrationId: number, plaintext: Buffer): EncryptResult
 

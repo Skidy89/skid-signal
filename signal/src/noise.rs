@@ -127,6 +127,21 @@ impl NoiseXxHandshake {
       read_counter: 0,
     })
   }
+  /// Finish the handshake straight into a `WireSocket`, the one-call-per-
+  /// message transport (see `wire_socket.rs`), instead of a bare
+  /// `NoiseTransport`.
+  #[napi]
+  pub fn finish_socket(&mut self) -> napi::Result<crate::wire_socket::WireSocket> {
+    let state = self
+      .inner
+      .take()
+      .ok_or_else(|| js_err("handshake already finished"))?;
+    let outcome = state.finish().map_err(js_err)?;
+    Ok(crate::wire_socket::WireSocket::from_ciphers(
+      outcome.write_cipher,
+      outcome.read_cipher,
+    ))
+  }
 }
 
 impl NoiseXxHandshake {
