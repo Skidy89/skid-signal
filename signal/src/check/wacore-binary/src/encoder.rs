@@ -679,6 +679,20 @@ impl<'a, 'v> Encoder<'a, VecByteWriter<'v>> {
     string_hints: Option<&'a StringHintCache>,
   ) -> Result<Self> {
     buffer.clear();
+    Self::append_vec_with_hints(buffer, string_hints)
+  }
+
+  /// Like [`Encoder::new_vec`], but keeps what `buffer` already holds and
+  /// writes after it, so a caller can reserve a prefix (a frame header) and
+  /// get the whole frame out of one allocation.
+  pub fn append_vec(buffer: &'v mut Vec<u8>) -> Result<Self> {
+    Self::append_vec_with_hints(buffer, None)
+  }
+
+  fn append_vec_with_hints(
+    buffer: &'v mut Vec<u8>,
+    string_hints: Option<&'a StringHintCache>,
+  ) -> Result<Self> {
     let mut enc = Self {
       writer: VecByteWriter::new(buffer),
       string_hints,

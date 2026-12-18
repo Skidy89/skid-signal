@@ -104,14 +104,10 @@ impl AddressBuf {
     match &self.0 {
       AddressRepr::Inline { bytes, len } => {
         let bytes = &bytes[..usize::from(*len)];
-        debug_assert!(std::str::from_utf8(bytes).is_ok());
-        // SAFETY: `push_str` is the only writer and it is all-or-nothing
-        // -- a fragment that would not fit promotes the whole buffer to
-        // the heap without copying anything, and `clear` only rewinds
-        // `len`, so `bytes[..len]` is always a concatenation of whole
-        // `&str` fragments. Writing raw bytes into the array, or copying
-        // a fragment prefix on overflow, breaks this.
-        unsafe { std::str::from_utf8_unchecked(bytes) }
+        // `push_str` is the only writer and it is all-or-nothing, so the
+        // inline bytes are always whole `&str` fragments and this check
+        // cannot fail.
+        std::str::from_utf8(bytes).unwrap_or_default()
       }
       AddressRepr::Heap(buf) => buf,
     }

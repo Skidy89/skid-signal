@@ -10,13 +10,6 @@ fn rec_from(bytes: Option<&[u8]>) -> napi::Result<SessionRecord> {
   }
 }
 
-fn group_rec_from(bytes: Option<&[u8]>) -> napi::Result<SenderKeyRecord> {
-  match bytes {
-    Some(b) => group::deserialize_record(b).map_err(js_err),
-    None => Ok(SenderKeyRecord::default()),
-  }
-}
-
 struct OwnedKp {
   pub_key: Vec<u8>,
   priv_key: Vec<u8>,
@@ -34,20 +27,6 @@ impl OwnedKp {
 impl Drop for OwnedKp {
   fn drop(&mut self) {
     self.priv_key.zeroize();
-  }
-}
-
-pub struct PlainOut {
-  plaintext: Vec<u8>,
-  new_record: Vec<u8>,
-}
-
-impl PlainOut {
-  fn into_js(self) -> DecryptResult {
-    DecryptResult {
-      plaintext: self.plaintext.into(),
-      new_record: self.new_record.into(),
-    }
   }
 }
 
@@ -94,103 +73,11 @@ pub fn generate_key_pairs_async(
   )
 }
 
-pub struct SessionEncryptTask {
-  record: Vec<u8>,
-  our_identity_pub: Vec<u8>,
-  our_registration_id: u32,
-  plaintext: Vec<u8>,
-}
-
 pub struct SessionEncryptOut {
   msg_type: u32,
   body: Vec<u8>,
   registration_id: u32,
   new_record: Vec<u8>,
-}
-
-impl Task for SessionEncryptTask {
-  type Output = SessionEncryptOut;
-  type JsValue = EncryptResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = rec_from(Some(self.record.as_slice()))?;
-    let out = session_cipher::encrypt(
-      &mut rec,
-      &self.our_identity_pub,
-      self.our_registration_id,
-      &self.plaintext,
-    )
-    .map_err(js_err)?;
-    Ok(SessionEncryptOut {
-      msg_type: u32::from(out.msg_type),
-      body: out.body.into(),
-      registration_id: out.registration_id,
-      new_record: rec.serialize().into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(EncryptResult {
-      msg_type: o.msg_type,
-      body: o.body.into(),
-      registration_id: o.registration_id,
-      new_record: o.new_record.into(),
-    })
-  }
-}
-
-#[napi(ts_return_type = "Promise<EncryptResult>")]
-pub fn session_encrypt_async(
-  record: Buffer,
-  our_identity_pub: Buffer,
-  our_registration_id: u32,
-  plaintext: Buffer,
-) -> AsyncTask<SessionEncryptTask> {
-  AsyncTask::new(SessionEncryptTask {
-    record: record.to_vec(),
-    our_identity_pub: our_identity_pub.to_vec(),
-    our_registration_id,
-    plaintext: plaintext.to_vec(),
-  })
-}
-
-pub struct SessionDecryptWhisperTask {
-  record: Vec<u8>,
-  our_identity_pub: Vec<u8>,
-  msg: Vec<u8>,
-}
-
-impl Task for SessionDecryptWhisperTask {
-  type Output = PlainOut;
-  type JsValue = DecryptResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = rec_from(Some(self.record.as_slice()))?;
-    let plaintext =
-      session_cipher::decrypt_whisper_message_consume(&mut rec, &self.our_identity_pub, &self.msg)
-        .map_err(js_err)?;
-    Ok(PlainOut {
-      plaintext: plaintext.into(),
-      new_record: rec.serialize().into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(o.into_js())
-  }
-}
-
-#[napi(ts_return_type = "Promise<DecryptResult>")]
-pub fn session_decrypt_whisper_async(
-  record: Buffer,
-  our_identity_pub: Buffer,
-  msg: Buffer,
-) -> AsyncTask<SessionDecryptWhisperTask> {
-  AsyncTask::new(SessionDecryptWhisperTask {
-    record: record.to_vec(),
-    our_identity_pub: our_identity_pub.to_vec(),
-    msg: msg.to_vec(),
-  })
 }
 
 pub struct ProcessBundleTask {
@@ -322,215 +209,22 @@ pub fn session_decrypt_prekey_async(
   })
 }
 
-pub struct GroupCreateSkdmTask {
-  record: Option<Vec<u8>>,
-}
-
-pub struct GroupSkdmOut {
-  skdm: Vec<u8>,
-  new_record: Vec<u8>,
-}
-
-impl Task for GroupCreateSkdmTask {
-  type Output = GroupSkdmOut;
-  type JsValue = GroupSkdmResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = group_rec_from(self.record.as_deref())?;
-    let skdm = group::create_distribution_message(&mut rec).map_err(js_err)?;
-    Ok(GroupSkdmOut {
-      skdm: skdm.into(),
-      new_record: group::serialize_record(&rec).into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(GroupSkdmResult {
-      skdm: o.skdm.into(),
-      new_record: o.new_record.into(),
-    })
-  }
-}
-
-#[napi(ts_return_type = "Promise<GroupSkdmResult>")]
-pub fn group_create_distribution_message_async(
-  record: Option<Buffer>,
-) -> AsyncTask<GroupCreateSkdmTask> {
-  AsyncTask::new(GroupCreateSkdmTask {
-    record: record.map(|b| b.to_vec()),
-  })
-}
-
-pub struct GroupProcessSkdmTask {
-  record: Option<Vec<u8>>,
-  skdm: Vec<u8>,
-}
-
-impl Task for GroupProcessSkdmTask {
-  type Output = Vec<u8>;
-  type JsValue = Buffer;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = group_rec_from(self.record.as_deref())?;
-    group::process_distribution_message(&mut rec, &self.skdm).map_err(js_err)?;
-    Ok(group::serialize_record(&rec).into())
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(o.into())
-  }
-}
-
-#[napi(ts_return_type = "Promise<Buffer>")]
-pub fn group_process_distribution_message_async(
-  record: Option<Buffer>,
-  skdm: Buffer,
-) -> AsyncTask<GroupProcessSkdmTask> {
-  AsyncTask::new(GroupProcessSkdmTask {
-    record: record.map(|b| b.to_vec()),
-    skdm: skdm.to_vec(),
-  })
-}
-
-pub struct GroupEncryptTask {
-  record: Vec<u8>,
-  plaintext: Vec<u8>,
-  legacy_iterations: bool,
-}
-
-pub struct GroupEncryptOut {
-  ciphertext: Vec<u8>,
-  new_record: Vec<u8>,
-}
-
-impl Task for GroupEncryptTask {
-  type Output = GroupEncryptOut;
-  type JsValue = GroupEncryptResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = group_rec_from(Some(self.record.as_slice()))?;
-    let ciphertext =
-      group::encrypt(&mut rec, &self.plaintext, self.legacy_iterations).map_err(js_err)?;
-    Ok(GroupEncryptOut {
-      ciphertext: ciphertext.into(),
-      new_record: group::serialize_record(&rec).into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(GroupEncryptResult {
-      ciphertext: o.ciphertext.into(),
-      new_record: o.new_record.into(),
-    })
-  }
-}
-
-#[napi(ts_return_type = "Promise<GroupEncryptResult>")]
-pub fn group_encrypt_async(
-  record: Buffer,
-  plaintext: Buffer,
-  legacy_iterations: Option<bool>,
-) -> AsyncTask<GroupEncryptTask> {
-  AsyncTask::new(GroupEncryptTask {
-    record: record.to_vec(),
-    plaintext: plaintext.to_vec(),
-    legacy_iterations: legacy_iterations.unwrap_or(false),
-  })
-}
-
-pub struct GroupEncryptSkdmTask {
-  record: Option<Vec<u8>>,
-  plaintext: Vec<u8>,
-  legacy_iterations: bool,
-}
-
-pub struct GroupEncryptSkdmOut {
-  ciphertext: Vec<u8>,
-  skdm: Vec<u8>,
-  new_record: Vec<u8>,
-}
-
-impl Task for GroupEncryptSkdmTask {
-  type Output = GroupEncryptSkdmOut;
-  type JsValue = GroupEncryptWithSkdmResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = group_rec_from(self.record.as_deref())?;
-    let (ciphertext, skdm) =
-      group::encrypt_group_message(&mut rec, &self.plaintext, self.legacy_iterations)
-        .map_err(js_err)?;
-    Ok(GroupEncryptSkdmOut {
-      ciphertext: ciphertext.into(),
-      skdm: skdm.into(),
-      new_record: group::serialize_record(&rec).into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(GroupEncryptWithSkdmResult {
-      ciphertext: o.ciphertext.into(),
-      skdm: o.skdm.into(),
-      new_record: o.new_record.into(),
-    })
-  }
-}
-
-#[napi(ts_return_type = "Promise<GroupEncryptWithSkdmResult>")]
-pub fn group_encrypt_with_skdm_async(
-  record: Option<Buffer>,
-  plaintext: Buffer,
-  legacy_iterations: Option<bool>,
-) -> AsyncTask<GroupEncryptSkdmTask> {
-  AsyncTask::new(GroupEncryptSkdmTask {
-    record: record.map(|b| b.to_vec()),
-    plaintext: plaintext.to_vec(),
-    legacy_iterations: legacy_iterations.unwrap_or(false),
-  })
-}
-
-pub struct GroupDecryptTask {
-  record: Option<Vec<u8>>,
-  msg: Vec<u8>,
-}
-
-impl Task for GroupDecryptTask {
-  type Output = PlainOut;
-  type JsValue = DecryptResult;
-
-  fn compute(&mut self) -> napi::Result<Self::Output> {
-    let mut rec = group_rec_from(self.record.as_deref())?;
-    let plaintext = group::decrypt(&mut rec, &self.msg).map_err(js_err)?;
-    Ok(PlainOut {
-      plaintext: plaintext.into(),
-      new_record: group::serialize_record(&rec).into(),
-    })
-  }
-
-  fn resolve(&mut self, _env: Env, o: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(o.into_js())
-  }
-}
-
-#[napi(ts_return_type = "Promise<DecryptResult>")]
-pub fn group_decrypt_async(record: Option<Buffer>, msg: Buffer) -> AsyncTask<GroupDecryptTask> {
-  AsyncTask::new(GroupDecryptTask {
-    record: record.map(|b| b.to_vec()),
-    msg: msg.to_vec(),
-  })
-}
-
 #[napi(object)]
 pub struct EncryptItemIn {
   pub record: Buffer,
   pub plaintext: Buffer,
 }
 
+/// One result of `sessionEncryptManyAsync`. On success `body` and `newRecord`
+/// are set and `error` is absent; on failure only `error` is set (and
+/// `msgType`/`registrationId` are 0), so no empty buffers are allocated.
 #[napi(object)]
 pub struct EncryptManyItem {
+  /// 1 = WhisperMessage (`msg`), 3 = PreKeyWhisperMessage (`pkmsg`)
   pub msg_type: u32,
-  pub body: Buffer,
+  pub body: Option<Buffer>,
   pub registration_id: u32,
-  pub new_record: Buffer,
+  pub new_record: Option<Buffer>,
   pub error: Option<String>,
 }
 
@@ -575,16 +269,16 @@ impl Task for SessionEncryptManyTask {
         .map(|r| match r {
           Ok(o) => EncryptManyItem {
             msg_type: o.msg_type,
-            body: o.body.into(),
+            body: Some(o.body.into()),
             registration_id: o.registration_id,
-            new_record: o.new_record.into(),
+            new_record: Some(o.new_record.into()),
             error: None,
           },
           Err(e) => EncryptManyItem {
             msg_type: 0,
-            body: Vec::new().into(),
+            body: None,
             registration_id: 0,
-            new_record: Vec::new().into(),
+            new_record: None,
             error: Some(e),
           },
         })

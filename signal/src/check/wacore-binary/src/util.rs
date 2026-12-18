@@ -89,7 +89,7 @@ pub fn unpack_bytes(mut data: BytesMut) -> Result<Bytes> {
 mod tests {
   use super::*;
   use crate::marshal::{marshal, unmarshal_packed_ref, unmarshal_ref};
-  use crate::node::{Attrs, Node, NodeContent, NodeValue, OwnedNodeRef};
+  use crate::node::{Attrs, Node, NodeContent, NodeValue};
 
   /// One shape per thing the encoder does differently: a child list, a binary
   /// body, and attributes that take the packed hex/nibble tokens.
@@ -135,9 +135,9 @@ mod tests {
     for (shape, node) in shapes() {
       let packed = marshal(&node).expect("marshal");
       let node_bytes = unpack(&packed).expect("unpack").into_owned();
-      let owned = OwnedNodeRef::new(node_bytes).expect("decode");
+      let decoded = unmarshal_ref(&node_bytes).expect("decode").to_owned();
 
-      let forwarded = pack(&owned.backing_bytes());
+      let forwarded = pack(&node_bytes);
       assert_eq!(
         forwarded, packed,
         "{shape}: pack(backing_bytes) must reproduce the marshal output"
@@ -146,7 +146,7 @@ mod tests {
         unmarshal_packed_ref(&forwarded)
           .expect("the forwarded payload decodes")
           .to_owned(),
-        owned.to_owned_node(),
+        decoded,
         "{shape}: the forwarded stanza is still the same node"
       );
     }

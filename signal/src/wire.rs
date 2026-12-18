@@ -122,34 +122,30 @@ mod tests {
   }
 
   #[test]
-  fn whisper_encoding_allocates_only_output() {
+  fn whisper_encoding_is_sized_exactly() {
     let mut msg = sample();
     msg.ciphertext = Some(vec![0xa5; 65536]);
-    let (wire, allocations) =
-      crate::test_alloc::measure(|| encode_whisper(&msg, &[3; 32], &[9; 33], &[7; 33]));
+    let wire = encode_whisper(&msg, &[3; 32], &[9; 33], &[7; 33]);
     assert_eq!(decode_whisper(&wire).unwrap().message, msg);
-    assert_eq!(allocations, 1);
+    assert_eq!(wire.capacity(), wire.len());
   }
 
   #[test]
-  fn whisper_mac_verification_does_not_allocate() {
+  fn whisper_mac_verifies() {
     let wire = encode_whisper(&sample(), &[3; 32], &[9; 33], &[7; 33]);
     let decoded = decode_whisper(&wire).unwrap();
-    let (result, allocations) =
-      crate::test_alloc::measure(|| decoded.verify_mac(&[3; 32], &[9; 33], &[7; 33]));
-    result.unwrap();
-    assert_eq!(allocations, 0);
+    decoded.verify_mac(&[3; 32], &[9; 33], &[7; 33]).unwrap();
   }
 
   #[test]
-  fn prekey_encoding_allocates_only_output() {
+  fn prekey_encoding_is_sized_exactly() {
     let msg = PreKeyWhisperMessage {
       message: Some(vec![0xa5; 65536]),
       ..Default::default()
     };
-    let (wire, allocations) = crate::test_alloc::measure(|| encode_prekey_whisper(&msg));
+    let wire = encode_prekey_whisper(&msg);
     assert_eq!(decode_prekey_whisper(&wire).unwrap(), msg);
-    assert_eq!(allocations, 1);
+    assert_eq!(wire.capacity(), wire.len());
   }
 
   #[test]

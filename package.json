@@ -1,11 +1,15 @@
 {
   "name": "@skidy89/signal-protocol",
   "version": "0.0.5",
-  "description": "Signal Protocol native Rust (X3DH + Double Ratchet) — MIT replacement for libsignal (GPL). E2EE engine for WhatsApp Multi-Device.",
+  "description": "Native Signal Protocol and WhatsApp wire layer (Rust, napi-rs) for the pawsocket WhatsApp client.",
   "keywords": [
-    "signal"
+    "signal",
+    "whatsapp",
+    "noise",
+    "napi",
+    "pawsocket"
   ],
-  "types": "dist/index.d.ts",
+  "types": "native/index.d.ts",
   "homepage": "https://github.com/Skidy89/skid-signal#readme",
   "bugs": {
     "url": "https://github.com/Skidy89/skid-signal/issues"
@@ -21,16 +25,14 @@
   ],
   "type": "commonjs",
   "packageManager": "yarn@1.22.22",
-  "main": "dist/index.js",
+  "main": "native/index.js",
   "files": [
-    "dist",
     "native"
   ],
   "scripts": {
     "build:native": "napi build --release --platform --js-package-name @skidy89/signal --config-path napi.config.json --manifest-path signal/Cargo.toml --output-dir native/ --js index.js",
     "test": "jest",
-    "build": "tsc",
-    "prepublishOnly": "yarn build"
+    "bench": "node bench/api.bench.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -41,12 +43,6 @@
   "devDependencies": {
     "@napi-rs/cli": "^3.10.8",
     "@types/node": "^26.6.5",
-    "jest": "^30.5.2",
-    "protobufjs-cli": "^2.7.1"
-  },
-  "dependencies": {
-    "msgpackr": "^2.1.1",
-    "protobufjs": "^8.8.1",
-    "typescript": "^7.0.2"
+    "jest": "^30.5.2"
   }
 }

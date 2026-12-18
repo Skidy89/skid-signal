@@ -26,7 +26,9 @@ use rtc_shared::TransportProtocol;
 use wacore_voip::voip::Output;
 
 macro_rules! debug {
-  ($($t:tt)*) => {{}};
+  ($($t:tt)*) => {{
+    let _ = format_args!($($t)*);
+  }};
 }
 
 /// Largest message the relay association reassembles.
@@ -363,17 +365,6 @@ impl RelayStack {
     let _ = self.pump(now);
     let _ = self.dtls.close(now);
   }
-}
-
-/// The clock the media stack runs on.
-///
-/// `std::time::Instant` rather than the portable `wacore::time::Instant`, because that is the type
-/// the protocol crates take and hand back for their retransmission deadlines, and the type
-/// `tokio::time::sleep_until` needs to arm a timer on one. Native-only either way: this module
-/// already refuses to build where a Tokio UDP socket does not exist.
-#[allow(clippy::disallowed_methods)]
-fn now() -> Instant {
-  Instant::now()
 }
 
 /// The DTLS configuration both ends of the relay flow use.

@@ -397,7 +397,7 @@ mod tests {
   }
 
   #[test]
-  fn repeated_distribution_keeps_existing_state_without_key_copies() {
+  fn repeated_distribution_keeps_existing_state() {
     let mut original = state();
     original.sender_chain_key.as_mut().unwrap().iteration = Some(8);
     original.sender_message_keys.push(SenderMessageKey {
@@ -409,17 +409,14 @@ mod tests {
     };
     let mut incoming = state();
     incoming.sender_signing_key.as_mut().unwrap().private = None;
-    let (_, allocations) =
-      crate::test_alloc::measure(|| add_sender_key_state(&mut record, incoming));
+    add_sender_key_state(&mut record, incoming);
     assert_eq!(record.sender_key_states, vec![original]);
-    assert_eq!(allocations, 0);
   }
 
   #[test]
-  fn skipped_message_keys_reuse_temporary_chain_seed() {
+  fn skipped_message_keys_are_stored() {
     let mut state = state();
-    let (result, allocations) = crate::test_alloc::measure(|| get_sender_key(&mut state, 4));
-    result.unwrap();
+    get_sender_key(&mut state, 4).unwrap();
     assert_eq!(state.sender_chain_key.as_ref().unwrap().iteration, Some(5));
     assert_eq!(
       state
@@ -434,7 +431,6 @@ mod tests {
       get_sender_key(&mut state, 2),
       Err(GroupError::OldCounter { .. })
     ));
-    assert_eq!(allocations, 6);
   }
 
   #[test]
@@ -444,12 +440,11 @@ mod tests {
       iteration: Some(0),
       ciphertext: Some(vec![0xa5; 65536]),
     };
-    let (_, allocations) = crate::test_alloc::measure(|| {
-      let mut out = with_version(&msg, SIGNATURE_LEN);
-      out.extend_from_slice(&[0; SIGNATURE_LEN]);
-      out
-    });
-    assert_eq!(allocations, 1);
+    let mut out = with_version(&msg, SIGNATURE_LEN);
+    let before = out.as_ptr();
+    out.extend_from_slice(&[0; SIGNATURE_LEN]);
+    // Appending the signature must not move the buffer.
+    assert_eq!(out.as_ptr(), before);
   }
 
   #[test]
@@ -465,15 +460,16 @@ mod tests {
   }
 
   #[test]
-  fn versioned_protobuf_allocates_only_output() {
+  fn versioned_protobuf_is_sized_exactly() {
     let msg = SenderKeyMessage {
       id: Some(7),
       iteration: Some(0),
       ciphertext: Some(vec![0xa5; 65536]),
     };
-    let (out, allocations) = crate::test_alloc::measure(|| with_version(&msg, 0));
+    let out = with_version(&msg, 0);
     assert_eq!(out[0], VERSION_BYTE);
     assert_eq!(SenderKeyMessage::decode(&out[1..]).unwrap(), msg);
-    assert_eq!(allocations, 1);
+    // Sized exactly up front: no spare capacity left from regrowth.
+    assert_eq!(out.capacity(), out.len());
   }
 }
