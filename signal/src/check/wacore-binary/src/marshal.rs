@@ -30,8 +30,7 @@ const SHALLOW_CHILD_SAMPLE: usize = 32;
 const SHALLOW_MAX_CAPACITY: usize = 4 * 1024 * 1024;
 
 /// Decode node bytes: the buffer without the format byte, which is what the
-/// receive path holds after [`unpack`](crate::util::unpack) and what
-/// `OwnedNodeRef` stores. For a buffer that still carries the format byte, as
+/// receive path holds after [`unpack`](crate::util::unpack). For a buffer that still carries the format byte, as
 /// [`marshal`] writes it, use [`unmarshal_packed_ref`].
 pub fn unmarshal_ref(data: &[u8]) -> Result<NodeRef<'_>> {
   let mut decoder = Decoder::new(data);
@@ -64,6 +63,14 @@ pub fn marshal_to(node: &Node, writer: &mut impl Write) -> Result<()> {
 /// Serialize an owned node directly into a `Vec<u8>` using the fast vec writer path.
 pub fn marshal_to_vec(node: &Node, output: &mut Vec<u8>) -> Result<()> {
   let mut encoder = Encoder::new_vec(output)?;
+  encoder.write_node(node)?;
+  Ok(())
+}
+
+/// Append the packed form of an owned node (format byte + node bytes) to
+/// `output`, keeping whatever `output` already holds in front of it.
+pub fn marshal_append_to_vec(node: &Node, output: &mut Vec<u8>) -> Result<()> {
+  let mut encoder = Encoder::append_vec(output)?;
   encoder.write_node(node)?;
   Ok(())
 }

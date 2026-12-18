@@ -113,11 +113,6 @@ export declare class WireSocket {
    */
   receive(chunk: Uint8Array): Array<BinaryNode>
   /**
-   * Like `receive`, but returns the decrypted, decompressed node bytes of
-   * each frame instead of objects, for a caller with its own node decoder.
-   */
-  receiveRaw(chunk: Uint8Array): Array<Buffer>
-  /**
    * Encode, encrypt and frame one stanza. `node` is a Baileys-style
    * `BinaryNode`: `tag` string, `attrs` object of strings (undefined/null
    * values are skipped, like Baileys' encoder does), `content` either an
@@ -125,11 +120,6 @@ export declare class WireSocket {
    * The result is ready for `ws.send`.
    */
   send(node: BinaryNode): Buffer
-  /**
-   * Encrypt and frame bytes that are already a packed node (format byte +
-   * node bytes, what `binaryMarshalNode`/Baileys' `encodeBinaryNode` return).
-   */
-  sendRaw(packed: Uint8Array): Buffer
   /** Bytes of an incomplete frame still waiting for the rest. */
   get buffered(): number
 }
