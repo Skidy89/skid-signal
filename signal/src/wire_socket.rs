@@ -16,8 +16,8 @@
 //! after a reserved 3-byte header and encrypted in place, so the frame is
 //! built in one allocation and handed to JS without another copy.
 //!
-//! There is no `unsafe` here: values coming from JS are read through napi-rs'
-//! type-checked conversions (`Either`, `Uint8ArraySlice`, `String`).
+//! There is no `unsafe` here: values coming from JS are dispatched on their
+//! `typeof` and read through napi-rs' checked `from_unknown` conversions.
 
 use std::borrow::Cow;
 
