@@ -1,6 +1,6 @@
 {
   "name": "@skidy89/signal-protocol",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Native Signal Protocol and WhatsApp wire layer (Rust, napi-rs) for the pawsocket WhatsApp client.",
   "keywords": [
     "signal",
