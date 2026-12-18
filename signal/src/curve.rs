@@ -1,5 +1,5 @@
 use crate::utils::{
-  base_mult_scalar, challenge, check_len, clamp_priv_key, get_basepoint, nonce_rnd,
+  base_mult_scalar, challenge, check_len, clamp_priv_key, nonce_rnd,
   pubkey_montgomery_to_edwards, scrub_pub_key,
 };
 use curve25519_dalek::{MontgomeryPoint, Scalar};
@@ -9,8 +9,9 @@ use rand::RngCore;
 
 pub fn create_key_pair_int(mut priv_key: [u8; 32]) -> ([u8; 33], [u8; 32]) {
   clamp_priv_key(&mut priv_key);
-  let scalar = Scalar::from_bytes_mod_order(priv_key);
-  let pub_key_raw = (scalar * MontgomeryPoint(get_basepoint())).to_bytes();
+  // Fixed-base multiplication through the precomputed table: same result as
+  // the Montgomery ladder on the basepoint, several times faster.
+  let pub_key_raw = MontgomeryPoint::mul_base_clamped(priv_key).to_bytes();
   let mut pub_key = [0u8; 33];
   pub_key[0] = 5; // version byte
   pub_key[1..33].copy_from_slice(&pub_key_raw);
@@ -23,43 +24,16 @@ pub fn generate_key_pair_int() -> ([u8; 33], [u8; 32]) {
   rng.fill_bytes(&mut priv_key);
   create_key_pair_int(priv_key)
 }
+/// `count` fresh key pairs. The private keys come from one OS RNG read, and
+/// large batches (pre-key uploads) derive the public keys on rayon's pool.
 pub fn generate_key_pairs_int(count: usize) -> Vec<([u8; 33], [u8; 32])> {
-  let mut key_pairs = Vec::with_capacity(count);
-  for _ in 0..count {
-    key_pairs.push(generate_key_pair_int());
+  use rayon::prelude::*;
+  let mut seeds = vec![[0u8; 32]; count];
+  OsRng.fill_bytes(seeds.as_flattened_mut());
+  if count < 32 {
+    return seeds.into_iter().map(create_key_pair_int).collect();
   }
-  key_pairs
-}
-
-pub fn shared_secret_int(
-  pub_key_bytes: &[u8],
-  priv_key: [u8; 32],
-) -> Result<[u8; 32], Box<dyn std::error::Error>> {
-  if pub_key_bytes.len() != 32 && pub_key_bytes.len() != 33 {
-    return Err(Box::<dyn std::error::Error>::from(
-      "Invalid public key length",
-    ));
-  }
-  let pub_key_32: [u8; 32] = if pub_key_bytes.len() == 33 {
-    if pub_key_bytes[0] != 5 {
-      return Err(Box::<dyn std::error::Error>::from(
-        "Invalid public key version byte",
-      ));
-    }
-    pub_key_bytes[1..33]
-      .try_into()
-      .map_err(|_| Box::<dyn std::error::Error>::from("Invalid public key"))?
-  } else {
-    pub_key_bytes
-      .try_into()
-      .map_err(|_| Box::<dyn std::error::Error>::from("Invalid public key"))?
-  };
-  let mut clamped_priv = priv_key;
-  clamp_priv_key(&mut clamped_priv);
-  let scalar = Scalar::from_bytes_mod_order(clamped_priv);
-  let shared = (scalar * MontgomeryPoint(pub_key_32)).to_bytes();
-
-  Ok(shared)
+  seeds.into_par_iter().map(create_key_pair_int).collect()
 }
 
 pub fn verify(public_key: &[u8], msg: &[u8], signature: &[u8]) -> Result<bool, String> {
@@ -164,6 +138,41 @@ pub fn scalar_multiply(secret_key: &[u8], public_key: &[u8]) -> Result<[u8; 32],
 
 #[cfg(test)]
 mod tests {
+
+  #[test]
+  fn fixed_base_tables_match_generic_multiplication() {
+    use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+    let mut seed = [0u8; 32];
+    for round in 0..64u8 {
+      OsRng.fill_bytes(&mut seed);
+      seed[0] ^= round;
+      let (public, private) = create_key_pair_int(seed);
+      let scalar = Scalar::from_bytes_mod_order(private);
+      let mut base = [0u8; 32];
+      base[0] = 9;
+      assert_eq!(public[1..], (scalar * MontgomeryPoint(base)).to_bytes());
+      assert_eq!(
+        crate::utils::base_mult_scalar(&scalar),
+        (ED25519_BASEPOINT_POINT * scalar).compress().to_bytes()
+      );
+    }
+  }
+
+  #[test]
+  fn batch_key_pairs_are_distinct_and_valid() {
+    for count in [0, 1, 31, 32, 200] {
+      let pairs = generate_key_pairs_int(count);
+      assert_eq!(pairs.len(), count);
+      for (public, private) in &pairs {
+        assert_eq!(*public, create_key_pair_int(*private).0);
+      }
+      let mut privs: Vec<_> = pairs.iter().map(|p| p.1).collect();
+      privs.sort();
+      privs.dedup();
+      assert_eq!(privs.len(), count);
+    }
+  }
+
   use super::*;
 
   fn hex_to_bytes(s: &str) -> [u8; 32] {

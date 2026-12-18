@@ -1,15 +1,6 @@
-use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, EdwardsPoint, MontgomeryPoint, Scalar};
+use curve25519_dalek::{EdwardsPoint, MontgomeryPoint, Scalar};
 use sha2::{Digest, Sha512};
 
-const BASEPOINT: [u8; 32] = {
-  let mut base = [0u8; 32];
-  base[0] = 9;
-  base
-};
-
-pub fn get_basepoint() -> [u8; 32] {
-  BASEPOINT
-}
 pub fn nonce_rnd(sk: &[u8; 32], msg: &[u8], rnd: &[u8]) -> Scalar {
   let mut h = Sha512::new();
   h.update([0xfeu8]);
@@ -72,7 +63,9 @@ pub fn pubkey_montgomery_to_edwards(pk: &[u8; 32], sign_bit: u8) -> Option<Edwar
   let mp = MontgomeryPoint(*pk);
   mp.to_edwards(sign_bit)
 }
+/// `a * B` on Ed25519, compressed. Uses the precomputed basepoint table,
+/// several times faster than a generic point multiplication.
 pub fn base_mult_scalar(a: &Scalar) -> [u8; 32] {
-  let p = ED25519_BASEPOINT_POINT * a;
+  let p = EdwardsPoint::mul_base(a);
   p.compress().to_bytes()
 }
