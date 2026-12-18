@@ -59,20 +59,13 @@ export declare class GroupSession {
   pushToEngine(engine: CallEngine, now: number): string
 }
 
-export declare class NoiseTransport {
-  encrypt(plaintext: Buffer): Buffer
-  decrypt(ciphertext: Buffer): Buffer
-}
-
 export declare class NoiseXxHandshake {
   constructor(staticPrivate: Buffer, staticPublic: Buffer, clientPayload: Buffer, prologue?: Buffer | undefined | null)
   buildClientHello(): Buffer
   readServerHelloAndBuildClientFinish(serverHello: Buffer): Buffer
-  finish(): NoiseTransport
   /**
-   * Finish the handshake straight into a `WireSocket`, the one-call-per-
-   * message transport (see `wire_socket.rs`), instead of a bare
-   * `NoiseTransport`.
+   * Finishes the handshake and returns the `WireSocket` that carries every
+   * frame after it. The handshake object cannot be used again.
    */
   finishSocket(): WireSocket
 }
@@ -149,18 +142,6 @@ export declare function appStateIndexMac(index: Buffer, key: Buffer): Buffer
 
 export declare function appStateLthash(base: Buffer, subtract: Array<Buffer>, add: Array<Buffer>): Buffer
 
-export declare function binaryMarshalNode(nodeData: Buffer): Buffer
-
-export declare function binaryMarshalPackedNode(nodeJson: string): Buffer
-
-export declare function binaryPack(nodeBytes: Buffer): Buffer
-
-export declare function binaryUnmarshalNode(data: Buffer): Buffer
-
-export declare function binaryUnmarshalPackedNode(data: Buffer): string
-
-export declare function binaryUnpack(data: Buffer): Buffer
-
 export declare function calculateAgreement(pubKey: Buffer, privKey: Buffer): Buffer
 
 export interface CreateKeyPair {
@@ -187,11 +168,6 @@ export interface DecryptBatchOut {
   newRecord?: Buffer
 }
 
-export interface DecryptResult {
-  plaintext: Buffer
-  newRecord: Buffer
-}
-
 export declare function encodeFrame(payload: Buffer, header?: Buffer | undefined | null): Buffer
 
 export interface EncryptItemIn {
@@ -199,20 +175,18 @@ export interface EncryptItemIn {
   plaintext: Buffer
 }
 
+/**
+ * One result of `sessionEncryptManyAsync`. On success `body` and `newRecord`
+ * are set and `error` is absent; on failure only `error` is set (and
+ * `msgType`/`registrationId` are 0), so no empty buffers are allocated.
+ */
 export interface EncryptManyItem {
+  /** 1 = WhisperMessage (`msg`), 3 = PreKeyWhisperMessage (`pkmsg`) */
   msgType: number
-  body: Buffer
+  body?: Buffer
   registrationId: number
-  newRecord: Buffer
+  newRecord?: Buffer
   error?: string
-}
-
-export interface EncryptResult {
-  /** 1 = WhisperMessage, 3 = PreKeyWhisperMessage */
-  msgType: number
-  body: Buffer
-  registrationId: number
-  newRecord: Buffer
 }
 
 export interface ExpandedAppStateKeys {
@@ -233,12 +207,6 @@ export declare function generateKeyPairsAsync(count: number, signal?: AbortSigna
 
 export declare function groupCreateDistributionMessage(record?: Buffer | undefined | null): GroupSkdmResult
 
-export declare function groupCreateDistributionMessageAsync(record?: Buffer | undefined | null): Promise<GroupSkdmResult>
-
-export declare function groupDecrypt(record: Buffer | undefined | null, msg: Buffer): DecryptResult
-
-export declare function groupDecryptAsync(record: Buffer | undefined | null, msg: Buffer): Promise<DecryptResult>
-
 /**
  * Decrypt `skmsg` (SenderKeyMessage) ciphertexts for many group senders in
  * one call. One entry per sender key (group + author), messages in arrival
@@ -246,18 +214,7 @@ export declare function groupDecryptAsync(record: Buffer | undefined | null, msg
  */
 export declare function groupDecryptBatchAsync(senders: Array<DecryptBatchIn>): Promise<Array<DecryptBatchOut>>
 
-export declare function groupEncrypt(record: Buffer, plaintext: Buffer, legacyIterations?: boolean | undefined | null): GroupEncryptResult
-
-export declare function groupEncryptAsync(record: Buffer, plaintext: Buffer, legacyIterations?: boolean | undefined | null): Promise<GroupEncryptResult>
-
-export interface GroupEncryptResult {
-  ciphertext: Buffer
-  newRecord: Buffer
-}
-
 export declare function groupEncryptWithSkdm(record: Buffer | undefined | null, plaintext: Buffer, legacyIterations?: boolean | undefined | null): GroupEncryptWithSkdmResult
-
-export declare function groupEncryptWithSkdmAsync(record: Buffer | undefined | null, plaintext: Buffer, legacyIterations?: boolean | undefined | null): Promise<GroupEncryptWithSkdmResult>
 
 export interface GroupEncryptWithSkdmResult {
   ciphertext: Buffer
@@ -267,22 +224,17 @@ export interface GroupEncryptWithSkdmResult {
 
 export declare function groupProcessDistributionMessage(record: Buffer | undefined | null, skdm: Buffer): Buffer
 
-export declare function groupProcessDistributionMessageAsync(record: Buffer | undefined | null, skdm: Buffer): Promise<Buffer>
-
 export interface GroupSkdmResult {
   skdm: Buffer
   newRecord: Buffer
 }
-
-export declare function jidToCompact(value: string): string
-
-export declare function jidToString(value: string): string
 
 export interface KeyPairIn {
   pubKey: Buffer
   privKey: Buffer
 }
 
+/** The parts of a WhatsApp JID such as `5215512345678:3@s.whatsapp.net`. */
 export interface ParsedJid {
   user: string
   server: string
@@ -299,6 +251,7 @@ export interface ParsedPreKeyMessage {
   identityKey: Buffer
 }
 
+/** Splits a JID string into its parts. Throws `Invalid JID` on malformed input. */
 export declare function parseJid(value: string): ParsedJid
 
 export declare function parsePrekeyMessage(msg: Buffer): ParsedPreKeyMessage
@@ -328,10 +281,6 @@ export declare function sessionDecryptPrekey(record: Buffer | undefined | null, 
 
 export declare function sessionDecryptPrekeyAsync(record: Buffer | undefined | null, ourIdentity: KeyPairIn, signedPreKey: KeyPairIn, preKey: KeyPairIn | undefined | null, msg: Buffer): Promise<PreKeyDecryptResult>
 
-export declare function sessionDecryptWhisper(record: Buffer, ourIdentityPub: Buffer, msg: Buffer): DecryptResult
-
-export declare function sessionDecryptWhisperAsync(record: Buffer, ourIdentityPub: Buffer, msg: Buffer): Promise<DecryptResult>
-
 /**
  * Decrypt `msg`-type (WhisperMessage) ciphertexts for many sessions in one
  * call. One entry per session, messages in arrival order. `pkmsg` still goes
@@ -340,10 +289,6 @@ export declare function sessionDecryptWhisperAsync(record: Buffer, ourIdentityPu
  */
 export declare function sessionDecryptWhisperBatchAsync(sessions: Array<DecryptBatchIn>, ourIdentityPub: Buffer): Promise<Array<DecryptBatchOut>>
 
-export declare function sessionEncrypt(record: Buffer, ourIdentityPub: Buffer, ourRegistrationId: number, plaintext: Buffer): EncryptResult
-
-export declare function sessionEncryptAsync(record: Buffer, ourIdentityPub: Buffer, ourRegistrationId: number, plaintext: Buffer): Promise<EncryptResult>
-
 export declare function sessionEncryptManyAsync(items: Array<EncryptItemIn>, ourIdentityPub: Buffer, ourRegistrationId: number): Promise<Array<EncryptManyItem>>
 
 export declare function sessionHaveOpen(record: Buffer): boolean
@@ -351,8 +296,6 @@ export declare function sessionHaveOpen(record: Buffer): boolean
 export declare function sessionProcessPrekeyBundle(record: Buffer | undefined | null, ourIdentity: KeyPairIn, bundle: PreKeyBundleIn): Buffer
 
 export declare function sessionProcessPrekeyBundleAsync(record: Buffer | undefined | null, ourIdentity: KeyPairIn, bundle: PreKeyBundleIn): Promise<Buffer>
-
-export declare function sharedSecret(pubKey: Buffer, privKey: Buffer): Buffer
 
 export declare function signMessage(privKey: Buffer, message: Buffer): Buffer
 
@@ -387,11 +330,3 @@ export interface VoipOutput {
 }
 
 export declare function waConnHeader(): Buffer
-
-export declare function x25519Agree(pubKey: Buffer, privKey: Buffer): Buffer
-
-export declare function x25519CreateKeyPair(privKey: Uint8Array): Buffer
-
-export declare function x25519GenerateKeyPair(): Buffer
-
-export declare function x25519PublicFromPrivate(privKey: Uint8Array): Buffer

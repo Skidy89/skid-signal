@@ -82,7 +82,7 @@ rtc-datachannel = "=0.21.0-beta.2"
 rtc-dtls = { version = "=0.21.0-beta.2", default-features = false, features = ["crypto-ring"] }
 rtc-sctp = "=0.21.0-beta.2"
 rtc-shared = { version = "=0.21.0-beta.2", default-features = false }
-wacore-binary = { workspace = true, features = ["serde"] }
+wacore-binary = { workspace = true }
 wacore-appstate = { workspace = true }
 wacore-noise = { workspace = true }
 wacore-libsignal = { workspace = true }
@@ -97,16 +97,14 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 subtle = "2"
 base64 = "0.22"
-serde = { version = "1", features = ["derive"] }
+
 serde_json = "1"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 prost = "0.14.4"
 thiserror = "2.0.21"
 x25519-dalek = "3.0.0"
-getrandom = "0.2"
 rayon = "1"
-rmp-serde = "1.3.1"
 anyhow.workspace = true
 bytes.workspace = true
 

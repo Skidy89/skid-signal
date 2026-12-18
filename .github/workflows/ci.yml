@@ -36,7 +36,6 @@ jobs:
       - run: yarn install --frozen-lockfile
       - run: cargo test --manifest-path signal/Cargo.toml
       - run: yarn build:native
-      - run: yarn build
       - run: yarn test
   
 
@@ -138,7 +137,6 @@ jobs:
           path: native
           pattern: bindings-*
           merge-multiple: true
-      - run: yarn build
       - name: Verificar que estan todos los binarios
         run: |
           expected="darwin-arm64 darwin-x64 linux-arm64-gnu linux-arm64-musl linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-x64-msvc"

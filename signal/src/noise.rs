@@ -3,7 +3,7 @@ use napi_derive::napi;
 use wacore_binary::consts::WA_CONN_HEADER;
 use wacore_libsignal::protocol::KeyPair;
 use wacore_noise::framing::{encode_frame as encode_noise_frame, FrameDecoder as CoreFrameDecoder};
-use wacore_noise::{NoiseCertPolicy, NoiseCipher, XxHandshakeState};
+use wacore_noise::{NoiseCertPolicy, XxHandshakeState};
 
 fn js_err(error: impl std::fmt::Display) -> napi::Error {
   napi::Error::from_reason(error.to_string())
@@ -113,23 +113,8 @@ impl NoiseXxHandshake {
       .map_err(js_err)
   }
 
-  #[napi]
-  pub fn finish(&mut self) -> napi::Result<NoiseTransport> {
-    let state = self
-      .inner
-      .take()
-      .ok_or_else(|| js_err("handshake already finished"))?;
-    let outcome = state.finish().map_err(js_err)?;
-    Ok(NoiseTransport {
-      write: outcome.write_cipher,
-      read: outcome.read_cipher,
-      write_counter: 0,
-      read_counter: 0,
-    })
-  }
-  /// Finish the handshake straight into a `WireSocket`, the one-call-per-
-  /// message transport (see `wire_socket.rs`), instead of a bare
-  /// `NoiseTransport`.
+  /// Finishes the handshake and returns the `WireSocket` that carries every
+  /// frame after it. The handshake object cannot be used again.
   #[napi]
   pub fn finish_socket(&mut self) -> napi::Result<crate::wire_socket::WireSocket> {
     let state = self
@@ -150,44 +135,5 @@ impl NoiseXxHandshake {
       .inner
       .as_ref()
       .ok_or_else(|| js_err("handshake already finished"))
-  }
-}
-
-#[napi]
-pub struct NoiseTransport {
-  write: NoiseCipher,
-  read: NoiseCipher,
-  write_counter: u32,
-  read_counter: u32,
-}
-
-#[napi]
-impl NoiseTransport {
-  #[napi]
-  pub fn encrypt(&mut self, plaintext: Buffer) -> napi::Result<Buffer> {
-    let mut output = plaintext.to_vec();
-    self
-      .write
-      .encrypt_in_place_with_counter(self.write_counter, &mut output)
-      .map_err(js_err)?;
-    self.write_counter = self
-      .write_counter
-      .checked_add(1)
-      .ok_or_else(|| js_err("write counter exhausted"))?;
-    Ok(Buffer::from(output))
-  }
-
-  #[napi]
-  pub fn decrypt(&mut self, ciphertext: Buffer) -> napi::Result<Buffer> {
-    let mut output = ciphertext.to_vec();
-    self
-      .read
-      .decrypt_in_place_with_counter(self.read_counter, &mut output)
-      .map_err(js_err)?;
-    self.read_counter = self
-      .read_counter
-      .checked_add(1)
-      .ok_or_else(|| js_err("read counter exhausted"))?;
-    Ok(Buffer::from(output))
   }
 }

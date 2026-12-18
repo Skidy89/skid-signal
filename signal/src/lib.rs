@@ -1,6 +1,6 @@
 pub mod appstate;
 pub mod batch;
-pub mod binary;
+pub mod jid;
 pub mod crypto;
 pub mod curve;
 pub mod group;
@@ -8,8 +8,6 @@ pub mod noise;
 pub mod session_cipher;
 pub mod session_record;
 pub mod tasks;
-#[cfg(test)]
-mod test_alloc;
 pub mod utils;
 pub mod voip;
 pub mod voip_group;
@@ -17,15 +15,14 @@ pub mod voip_relay;
 pub mod wire;
 pub mod wire_socket;
 pub mod x3dhra;
-use crate::curve::{generate_key_pair_int, shared_secret_int, sign, verify};
+use crate::curve::{generate_key_pair_int, sign, verify};
 use crate::group::SenderKeyRecord;
 use crate::session_record::SessionRecordExt;
-use crate::utils::scrub_pub_key;
 use crate::x3dhra::{extract, IncomingKeys, KeyPairRef, LocalIdentity, RemoteBundle};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use signal_proto::signal::session::SessionRecord;
-use x25519_dalek::{x25519, X25519_BASEPOINT_BYTES};
+use x25519_dalek::x25519;
 const KEY_TYPE: u8 = 0x05;
 
 fn js_err<E: std::fmt::Display>(e: E) -> napi::Error {
@@ -48,22 +45,8 @@ fn pub32(b: &[u8]) -> napi::Result<[u8; 32]> {
   raw.try_into().map_err(|_| js_err("Invalid public key"))
 }
 #[inline]
-fn clamp(k: &mut [u8; 32]) {
-  k[0] &= 248;
-  k[31] &= 127;
-  k[31] |= 64;
-}
-
-#[inline]
 fn priv32(b: &[u8]) -> napi::Result<[u8; 32]> {
   b.try_into().map_err(|_| js_err("Invalid private key"))
-}
-fn pack(sk: &[u8; 32]) -> Buffer {
-  let mut out = vec![0u8; 65];
-  out[..32].copy_from_slice(sk);
-  out[32] = KEY_TYPE;
-  out[33..].copy_from_slice(&x25519(*sk, X25519_BASEPOINT_BYTES));
-  out.into()
 }
 #[napi(object)]
 pub struct CreateKeyPair {
@@ -98,21 +81,6 @@ pub struct ParsedPreKeyMessage {
 }
 
 #[napi(object)]
-pub struct EncryptResult {
-  /// 1 = WhisperMessage, 3 = PreKeyWhisperMessage
-  pub msg_type: u32,
-  pub body: Buffer,
-  pub registration_id: u32,
-  pub new_record: Buffer,
-}
-
-#[napi(object)]
-pub struct DecryptResult {
-  pub plaintext: Buffer,
-  pub new_record: Buffer,
-}
-
-#[napi(object)]
 pub struct PreKeyDecryptResult {
   pub plaintext: Buffer,
   pub new_record: Buffer,
@@ -128,39 +96,6 @@ pub fn session_have_open(record: Buffer) -> napi::Result<bool> {
   )
 }
 
-#[napi]
-pub fn session_encrypt(
-  record: Buffer,
-  our_identity_pub: Buffer,
-  our_registration_id: u32,
-  plaintext: Buffer,
-) -> napi::Result<EncryptResult> {
-  let mut rec = SessionRecord::deserialize(&record).map_err(js_err)?;
-  let out = session_cipher::encrypt(&mut rec, &our_identity_pub, our_registration_id, &plaintext)
-    .map_err(js_err)?;
-  Ok(EncryptResult {
-    msg_type: u32::from(out.msg_type),
-    body: out.body.into(),
-    registration_id: out.registration_id,
-    new_record: rec.serialize().into(),
-  })
-}
-
-#[napi]
-pub fn session_decrypt_whisper(
-  record: Buffer,
-  our_identity_pub: Buffer,
-  msg: Buffer,
-) -> napi::Result<DecryptResult> {
-  let mut rec = SessionRecord::deserialize(&record).map_err(js_err)?;
-  let plaintext =
-    session_cipher::decrypt_whisper_message_consume(&mut rec, &our_identity_pub, &msg)
-      .map_err(js_err)?;
-  Ok(DecryptResult {
-    plaintext: plaintext.into(),
-    new_record: rec.serialize().into(),
-  })
-}
 #[napi]
 pub fn generate_key_pairs(count: u32) -> napi::Result<Vec<CreateKeyPair>> {
   let pairs = curve::generate_key_pairs_int(count as usize);
@@ -261,12 +196,6 @@ pub struct GroupSkdmResult {
 }
 
 #[napi(object)]
-pub struct GroupEncryptResult {
-  pub ciphertext: Buffer,
-  pub new_record: Buffer,
-}
-
-#[napi(object)]
 pub struct GroupEncryptWithSkdmResult {
   pub ciphertext: Buffer,
   pub skdm: Buffer,
@@ -294,21 +223,6 @@ pub fn group_process_distribution_message(
 }
 
 #[napi]
-pub fn group_encrypt(
-  record: Buffer,
-  plaintext: Buffer,
-  legacy_iterations: Option<bool>,
-) -> napi::Result<GroupEncryptResult> {
-  let mut rec = group::deserialize_record(&record).map_err(js_err)?;
-  let ciphertext =
-    group::encrypt(&mut rec, &plaintext, legacy_iterations.unwrap_or(false)).map_err(js_err)?;
-  Ok(GroupEncryptResult {
-    ciphertext: ciphertext.into(),
-    new_record: group::serialize_record(&rec).into(),
-  })
-}
-
-#[napi]
 pub fn group_encrypt_with_skdm(
   record: Option<Buffer>,
   plaintext: Buffer,
@@ -321,16 +235,6 @@ pub fn group_encrypt_with_skdm(
   Ok(GroupEncryptWithSkdmResult {
     ciphertext: ciphertext.into(),
     skdm: skdm.into(),
-    new_record: group::serialize_record(&rec).into(),
-  })
-}
-
-#[napi]
-pub fn group_decrypt(record: Option<Buffer>, msg: Buffer) -> napi::Result<DecryptResult> {
-  let mut rec = group_record_from(record)?;
-  let plaintext = group::decrypt(&mut rec, &msg).map_err(js_err)?;
-  Ok(DecryptResult {
-    plaintext: plaintext.into(),
     new_record: group::serialize_record(&rec).into(),
   })
 }
@@ -357,19 +261,6 @@ pub fn generate_key_pair() -> napi::Result<CreateKeyPair> {
 }
 
 #[napi]
-pub fn shared_secret(pub_key: Buffer, priv_key: Buffer) -> napi::Result<Buffer> {
-  // returned as an error instead of `.unwrap()`, which aborted the process on a bad key
-  let pub_key_scrubbed = scrub_pub_key(&pub_key).map_err(js_err)?;
-  if priv_key.len() != 32 {
-    return Err(js_err("Private key must be 32 bytes"));
-  }
-  let priv_key_array: [u8; 32] = priv_key.as_ref().try_into().map_err(js_err)?;
-  let shared = shared_secret_int(pub_key_scrubbed.as_ref(), priv_key_array).map_err(js_err)?;
-
-  Ok(Buffer::from(Vec::from(shared)))
-}
-
-#[napi]
 pub fn sign_message(priv_key: Buffer, message: Buffer) -> napi::Result<Buffer> {
   if priv_key.len() != 32 {
     return Err(js_err("Private key must be 32 bytes"));
@@ -390,39 +281,6 @@ pub fn calculate_agreement(pub_key: Buffer, priv_key: Buffer) -> napi::Result<Bu
     return Err(js_err("Invalid public key"));
   }
   Ok(shared.to_vec().into())
-}
-
-#[napi]
-pub fn x25519_agree(pub_key: Buffer, priv_key: Buffer) -> napi::Result<Buffer> {
-  let shared = x25519(priv32(&priv_key)?, pub32(&pub_key)?);
-  if shared.iter().all(|&b| b == 0) {
-    return Err(js_err("Invalid public key"));
-  }
-  Ok(Buffer::from(shared.to_vec()))
-}
-
-#[napi]
-pub fn x25519_generate_key_pair() -> napi::Result<Buffer> {
-  let mut sk = [0u8; 32];
-  getrandom::getrandom(&mut sk).map_err(|e| js_err(e.to_string()))?;
-  clamp(&mut sk);
-  Ok(pack(&sk))
-}
-
-#[napi]
-pub fn x25519_create_key_pair(priv_key: Uint8Array) -> napi::Result<Buffer> {
-  let mut sk = priv32(&priv_key)?;
-  clamp(&mut sk);
-  Ok(pack(&sk))
-}
-
-#[napi]
-pub fn x25519_public_from_private(priv_key: Uint8Array) -> Result<Buffer> {
-  let sk = priv32(&priv_key)?;
-  let mut out = [0u8; 33];
-  out[0] = KEY_TYPE;
-  out[1..].copy_from_slice(&x25519(sk, X25519_BASEPOINT_BYTES));
-  Ok(Buffer::from(out.to_vec()))
 }
 
 #[napi]
