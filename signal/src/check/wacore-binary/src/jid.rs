@@ -520,7 +520,7 @@ pub struct Jid {
   pub integrator: u16,
 }
 
-#[derive(Debug, Clone, yoke::Yokeable)]
+#[derive(Debug, Clone)]
 pub struct JidRef<'a> {
   pub user: NodeStr<'a>,
   pub server: Server,
@@ -1148,12 +1148,10 @@ impl JidStackWriter {
 
   #[inline]
   fn as_str(&self) -> &str {
-    // SAFETY: `write_str` below is the only writer, and it is all-or-nothing
-    // — it returns `Err` before copying anything that would not fit, so it
-    // can never leave a partial code point behind. `buf[..len]` is therefore
-    // always a concatenation of whole `&str` fragments. Anything that writes
-    // raw bytes here instead of going through `write_str` breaks this.
-    unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len]) }
+    // `write_str` below is the only writer and it is all-or-nothing, so
+    // `buf[..len]` is always whole `&str` fragments and this check cannot
+    // fail; it costs a few nanoseconds on a JID-sized buffer.
+    std::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
   }
 }
 

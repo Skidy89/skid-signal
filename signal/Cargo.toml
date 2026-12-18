@@ -3,6 +3,12 @@ name = "signal"
 version = "0.1.0"
 edition = "2021"
 
+# The napi-rs attribute macro emits its own registration glue, which needs
+# `allow(unsafe_code)`, so this crate uses `deny` (macros may opt out) while the
+# vendored crates below use `forbid`. Hand-written code here has no `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
+
 [workspace]
 resolver = "2"
 members = [
@@ -23,7 +29,7 @@ repository = "https://github.com/Skidy89/skid-signal"
 rust-version = "1.85"
 
 [workspace.lints.rust]
-unsafe_code = "allow"
+unsafe_code = "forbid"
 
 [workspace.dependencies]
 aes = "0.9.2"
@@ -65,7 +71,6 @@ wacore-libsignal = { path = "src/check/wacore-libsignal" }
 wacore-noise = { path = "src/check/wacore-noise" }
 wacore-voip = { path = "src/check/wacore-voip" }
 waproto = { path = "src/check/waproto" }
-yoke = { version = "=0.7.5", features = ["derive"] }
 zlib-rs = { version = "0.6.6", default-features = false, features = ["std", "rust-allocator"] }
 
 [patch.crates-io]

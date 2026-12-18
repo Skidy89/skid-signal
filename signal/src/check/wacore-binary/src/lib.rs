@@ -7,7 +7,6 @@ pub mod error;
 pub mod jid;
 pub mod marshal;
 pub mod node;
-pub mod stream;
 pub mod token;
 pub mod util;
 pub mod zlib_pool;
@@ -27,6 +26,5 @@ pub use marshal::{
   marshal_ref_to, marshal_ref_to_vec, marshal_shallow, marshal_to, marshal_to_vec,
 };
 pub use node::{
-  Attrs, Node, NodeContent, NodeContentRef, NodeRef, NodeStr, NodeValue, OwnedNodeRef,
+  Attrs, Node, NodeContent, NodeContentRef, NodeRef, NodeStr, NodeValue,
 };
-pub use stream::{NodeStream, OpenNode};
