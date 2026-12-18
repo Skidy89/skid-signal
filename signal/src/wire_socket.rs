@@ -198,11 +198,13 @@ impl WireSocket {
       self.open_frame(&mut frame)?;
       let payload: Cow<'_, [u8]> = unpack(&frame).map_err(js_err)?;
       let node = unmarshal_ref(&payload).map_err(js_err)?;
-      let keys = match &mut keys {
-        Some(keys) => keys,
-        None => keys.insert(Keys::new(env)?),
-      };
-      out.set(index, node_to_js(env, keys, &node, 0)?)?;
+      // A lone frame (the common case) sets properties by name, which V8
+      // handles well for one object tree. When a chunk finishes several
+      // frames, the key strings are created once and reused for the rest.
+      if index == 1 {
+        keys = Some(Keys::new(env)?);
+      }
+      out.set(index, node_to_js(env, &mut keys, &node, 0)?)?;
       index += 1;
     }
     Ok(out)
@@ -269,7 +271,7 @@ impl<'env> Keys<'env> {
 /// Baileys' JS decoder produces.
 fn node_to_js<'env>(
   env: &'env Env,
-  keys: &mut Keys<'env>,
+  keys: &mut Option<Keys<'env>>,
   node: &NodeRef<'_>,
   depth: usize,
 ) -> napi::Result<Object<'env>> {
@@ -277,89 +279,111 @@ fn node_to_js<'env>(
     return Err(js_err("node nesting too deep"));
   }
   let mut obj = Object::new(env)?;
-  obj.set_property(keys.tag, env.create_string(&node.tag)?)?;
-
   let mut attrs = Object::new(env)?;
   for (key, value) in node.attrs.iter() {
-    let name = keys.attr_name(env, key)?;
     let value = match value {
       ValueRef::String(s) => env.create_string(&**s)?,
       ValueRef::Jid(_) => env.create_string(value.as_str())?,
     };
-    attrs.set_property(name, value)?;
+    match keys {
+      Some(keys) => attrs.set_property(keys.attr_name(env, key)?, value)?,
+      None => attrs.set_named_property(key, value)?,
+    }
   }
-  obj.set_property(keys.attrs, attrs)?;
-
-  match &node.content {
-    None => {}
+  let content: Option<Unknown<'env>> = match &node.content {
+    None => None,
     Some(NodeContentRef::Bytes(bytes)) => {
-      obj.set_property(keys.content, BufferSlice::copy_from(env, bytes.as_ref())?)?;
+      Some(BufferSlice::copy_from(env, bytes.as_ref())?.to_unknown())
     }
-    Some(NodeContentRef::String(s)) => {
-      obj.set_property(keys.content, env.create_string(&**s)?)?;
-    }
+    Some(NodeContentRef::String(s)) => Some(env.create_string(&**s)?.to_unknown()),
     Some(NodeContentRef::Nodes(children)) => {
       let mut list = env.create_array(children.len() as u32)?;
       for (i, child) in children.iter().enumerate() {
         list.set(i as u32, node_to_js(env, keys, child, depth + 1)?)?;
       }
-      obj.set_property(keys.content, list)?;
+      Some(list.to_unknown())
+    }
+  };
+  let tag = env.create_string(&node.tag)?;
+  match keys {
+    Some(keys) => {
+      obj.set_property(keys.tag, tag)?;
+      obj.set_property(keys.attrs, attrs)?;
+      if let Some(content) = content {
+        obj.set_property(keys.content, content)?;
+      }
+    }
+    None => {
+      obj.set_named_property("tag", tag)?;
+      obj.set_named_property("attrs", attrs)?;
+      if let Some(content) = content {
+        obj.set_named_property("content", content)?;
+      }
     }
   }
   Ok(obj)
 }
 
 /// Read a Baileys-style `BinaryNode` from JS into an owned node.
+///
+/// Each property is read once as an untyped value and dispatched on its JS
+/// type (`typeof`, then `Array.isArray` / typed-array checks for objects).
+/// The typed conversions (`from_unknown`) are napi-rs's checked ones: N-API
+/// itself rejects a value of the wrong type, so no `unsafe` cast is needed,
+/// and no conversion is attempted and thrown away the way `Either` would.
 fn node_from_js(obj: &Object, depth: usize) -> napi::Result<Node> {
   if depth > MAX_DEPTH {
     return Err(js_err("node nesting too deep"));
   }
-  let tag: String = obj
-    .get::<String>("tag")
-    .map_err(|_| js_err("node.tag must be a string"))?
-    .ok_or_else(|| js_err("node.tag must be a string"))?;
+  let tag = match obj.get::<Unknown>("tag")? {
+    Some(value) if value.get_type()? == ValueType::String => String::from_unknown(value)?,
+    _ => return Err(js_err("node.tag must be a string")),
+  };
 
   let mut attrs = Attrs::new();
-  match obj
-    .get::<Either<Object, Null>>("attrs")
-    .map_err(|_| js_err("node.attrs must be an object"))?
-  {
-    None | Some(Either::B(_)) => {}
-    Some(Either::A(js_attrs)) => {
+  if let Some(value) = obj.get::<Unknown>("attrs")? {
+    if value.get_type()? == ValueType::Object {
+      let js_attrs = Object::from_unknown(value)?;
       for key in Object::keys(&js_attrs)? {
-        // An undefined or null value is skipped, as Baileys' encoder does;
-        // numbers and booleans are stringified the way JS would.
-        match js_attrs.get::<Either3<String, Null, Unknown>>(&key)? {
-          None | Some(Either3::B(_)) => {}
-          Some(Either3::A(s)) => {
-            attrs.insert(key, NodeValue::String(s.into()));
-          }
-          Some(Either3::C(other)) => {
-            let s = other.coerce_to_string()?.into_utf8()?.into_owned()?;
-            attrs.insert(key, NodeValue::String(s.into()));
-          }
-        }
+        // `get` reports an undefined property as `None`: skip it, as Baileys does.
+        let Some(value) = js_attrs.get::<Unknown>(&key)? else {
+          continue;
+        };
+        let text = match value.get_type()? {
+          ValueType::Undefined | ValueType::Null => continue,
+          ValueType::String => String::from_unknown(value)?,
+          // Baileys' encoder stringifies numbers and booleans implicitly.
+          _ => value.coerce_to_string()?.into_utf8()?.into_owned()?,
+        };
+        attrs.insert(key, NodeValue::String(text.into()));
       }
     }
   }
 
-  let content = match obj
-    .get::<Either4<String, Array, Uint8ArraySlice, Null>>("content")
-    .map_err(|_| js_err("node.content must be an array, Uint8Array or string"))?
-  {
-    None | Some(Either4::D(_)) => None,
-    Some(Either4::A(s)) => Some(NodeContent::String(s.into())),
-    Some(Either4::B(list)) => {
-      let mut children = Vec::with_capacity(list.len() as usize);
-      for i in 0..list.len() {
-        let child: Object = list
-          .get(i)?
-          .ok_or_else(|| js_err("missing child node"))?;
-        children.push(node_from_js(&child, depth + 1)?);
+  let content = match obj.get::<Unknown>("content")? {
+    None => None,
+    Some(value) => match value.get_type()? {
+      ValueType::Undefined | ValueType::Null => None,
+      ValueType::String => Some(NodeContent::String(String::from_unknown(value)?.into())),
+      ValueType::Object if value.is_array()? => {
+        let list = Array::from_unknown(value)?;
+        let mut children = Vec::with_capacity(list.len() as usize);
+        for i in 0..list.len() {
+          let child: Object = list
+            .get(i)?
+            .ok_or_else(|| js_err("missing child node"))?;
+          children.push(node_from_js(&child, depth + 1)?);
+        }
+        Some(NodeContent::Nodes(children))
       }
-      Some(NodeContent::Nodes(children))
-    }
-    Some(Either4::C(bytes)) => Some(NodeContent::Bytes(bytes.to_vec())),
+      ValueType::Object if value.is_typedarray()? => {
+        // Rejects typed arrays other than Uint8Array (a Buffer is one).
+        let bytes = Uint8ArraySlice::from_unknown(value)
+          .map_err(|_| js_err("node.content must be an array, Uint8Array or string"))?;
+        Some(NodeContent::Bytes(bytes.to_vec()))
+      }
+      _ => return Err(js_err("node.content must be an array, Uint8Array or string")),
+    },
   };
 
   Ok(Node::new(tag, attrs, content))
