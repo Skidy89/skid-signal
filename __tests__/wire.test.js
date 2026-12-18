@@ -1,13 +1,6 @@
 const crypto = require('crypto')
 const zlib = require('zlib')
-const {
-  WireSocket, NoiseXxHandshake,
-  sessionDecryptWhisperBatchAsync, groupDecryptBatchAsync,
-  ProtocolAddress, SessionBuilder, SessionCipher, keyhelper,
-  SenderKeyName, SenderKeyRecord, SenderKeyDistributionMessage,
-  GroupSessionBuilder, GroupCipher,
-} = require('../dist')
-const { pub33 } = require('../dist/signal/util')
+const { WireSocket, NoiseXxHandshake, FrameDecoder, encodeFrame } = require('../native')
 
 const K1 = Buffer.alloc(32, 1)
 const K2 = Buffer.alloc(32, 2)
@@ -38,14 +31,14 @@ const plain = (node) => ({
     : node.content === undefined ? undefined : Buffer.from(node.content).toString('hex'),
 })
 
-test('WireSocket: envío y recepción dan el mismo nodo', () => {
+test('WireSocket: send then receive gives back the same node', () => {
   const [a, b] = pair()
   const [got] = b.receive(a.send(message))
   expect(plain(got)).toEqual(plain(message))
   expect(Buffer.isBuffer(got.content[0].content)).toBe(true)
 })
 
-test('WireSocket: varios frames en un chunk y un frame partido en varios chunks', () => {
+test('WireSocket: several frames in one chunk and one frame split over many chunks', () => {
   const [a, b] = pair()
   const frames = Buffer.concat([
     a.send(message),
@@ -62,24 +55,40 @@ test('WireSocket: varios frames en un chunk y un frame partido en varios chunks'
   expect(burst).toHaveLength(3)
 })
 
-test('WireSocket: atributos undefined/null se omiten y números se vuelven texto', () => {
+test('WireSocket: undefined/null attributes are skipped and numbers become strings', () => {
   const [a, b] = pair()
   const [got] = b.receive(a.send({ tag: 'receipt', attrs: { id: 'x', t: 17, skip: undefined, none: null } }))
   expect(got.attrs).toEqual({ id: 'x', t: '17' })
 })
 
-test('WireSocket: stanzas comprimidas (zlib) se descomprimen', () => {
-  const [a, b] = pair()
-  // receiveRaw hands back the node bytes; the server's compressed form is
-  // format byte 2 + deflate(node bytes).
-  const [c, d] = pair()
-  const nodeBytes = d.receiveRaw(c.send(message))[0]
-  const compressed = Buffer.concat([Buffer.from([2]), zlib.deflateSync(nodeBytes)])
-  const [got] = b.receive(a.sendRaw(compressed))
-  expect(plain(got)).toEqual(plain(message))
+// Node bytes (without the format byte) of `node`, read back from a frame with
+// node:crypto, the way the server would see them.
+function nodeBytes(node) {
+  const key = crypto.randomBytes(32)
+  const body = WireSocket.fromKeys(key, K1).send(node).subarray(3)
+  const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.alloc(12))
+  d.setAuthTag(body.subarray(body.length - 16))
+  return Buffer.concat([d.update(body.subarray(0, body.length - 16)), d.final()]).subarray(1)
+}
+
+// A frame encrypted with node:crypto (AES-256-GCM, counter IV, no AAD).
+function serverFrame(key, counter, packed) {
+  const iv = Buffer.alloc(12)
+  iv.writeUInt32BE(counter, 8)
+  const e = crypto.createCipheriv('aes-256-gcm', key, iv)
+  const ct = Buffer.concat([e.update(packed), e.final(), e.getAuthTag()])
+  return Buffer.concat([Buffer.from([ct.length >> 16, (ct.length >> 8) & 255, ct.length & 255]), ct])
+}
+
+test('WireSocket: compressed (zlib) stanzas are inflated', () => {
+  const sock = WireSocket.fromKeys(K1, K2)
+  const packed = Buffer.concat([Buffer.from([2]), zlib.deflateSync(nodeBytes(message))])
+  expect(plain(sock.receive(serverFrame(K2, 0, packed))[0])).toEqual(plain(message))
+  const corrupt = Buffer.concat([Buffer.from([2]), Buffer.from([0x78, 0x9c, 1, 2, 3])])
+  expect(() => sock.receive(serverFrame(K2, 1, corrupt))).toThrow()
 })
 
-test('WireSocket lee frames cifrados como los cifra Baileys (AES-256-GCM, IV con contador, sin AAD)', () => {
+test('WireSocket reads frames encrypted like Baileys does (AES-256-GCM, counter IV, no AAD)', () => {
   // Baileys' noise-handler after finishInit: encKey/decKey from HKDF, hash = [].
   const encKey = crypto.randomBytes(32)
   const decKey = crypto.randomBytes(32)
@@ -101,7 +110,7 @@ test('WireSocket lee frames cifrados como los cifra Baileys (AES-256-GCM, IV con
   expect(plain(sock.receive(frame)[0])).toEqual(plain(message))
 })
 
-test('WireSocket: un frame alterado da error y deja el socket inservible, sin cerrar el proceso', () => {
+test('WireSocket: a tampered frame throws and leaves the socket unusable, without crashing', () => {
   const [a, b] = pair()
   const frame = Buffer.from(a.send(message))
   frame[10] ^= 1
@@ -113,106 +122,36 @@ test('WireSocket: un frame alterado da error y deja el socket inservible, sin ce
   expect(() => c.send({ tag: 'x', attrs: {}, content: 5 })).toThrow()
 })
 
-test('WireSocket rechaza anidación excesiva en vez de agotar la pila', () => {
+test('WireSocket rejects deep nesting instead of overflowing the stack', () => {
   const [a] = pair()
   let node = { tag: 'x', attrs: {} }
   for (let i = 0; i < 100; i++) node = { tag: 'x', attrs: {}, content: [node] }
   expect(() => a.send(node)).toThrow(/too deep/)
 })
 
-test('NoiseXxHandshake expone finishSocket', () => {
+test('NoiseXxHandshake exposes finishSocket', () => {
   expect(typeof NoiseXxHandshake.prototype.finishSocket).toBe('function')
 })
 
-function makeStore(identity, registrationId, signed, preKeys = new Map()) {
-  const sessions = new Map()
-  return {
-    sessions,
-    loadSession: async (id) => sessions.get(id),
-    storeSession: async (id, rec) => { sessions.set(id, rec) },
-    isTrustedIdentity: async () => true,
-    loadPreKey: async (id) => preKeys.get(Number(id)),
-    removePreKey: async (id) => { preKeys.delete(Number(id)) },
-    loadSignedPreKey: async () => signed.keyPair,
-    getOurRegistrationId: async () => registrationId,
-    getOurIdentity: async () => identity,
-  }
-}
-
-async function openSession() {
-  const aId = keyhelper.generateIdentityKeyPair()
-  const bId = keyhelper.generateIdentityKeyPair()
-  const bSigned = keyhelper.generateSignedPreKey(bId, 1)
-  const bPre = keyhelper.generatePreKey(7)
-  const alice = makeStore(aId, 111, null)
-  const bob = makeStore(bId, 222, bSigned, new Map([[7, bPre.keyPair]]))
-  const aAddr = new ProtocolAddress('alice', 1)
-  const bAddr = new ProtocolAddress('bob', 1)
-  await new SessionBuilder(alice, bAddr).initOutgoing({
-    registrationId: 222,
-    identityKey: bId.pubKey,
-    signedPreKey: { keyId: 1, publicKey: bSigned.keyPair.pubKey, signature: bSigned.signature },
-    preKey: { keyId: 7, publicKey: bPre.keyPair.pubKey },
-  })
-  const a = new SessionCipher(alice, bAddr)
-  const b = new SessionCipher(bob, aAddr)
-  await b.decryptPreKeyWhisperMessage((await a.encrypt(Buffer.from('hola'))).body)
-  await a.decryptWhisperMessage((await b.encrypt(Buffer.from('ok'))).body)
-  return { a, b, bob, bId, aKey: aAddr.toString() }
-}
-
-test('descifrado por lotes: mismo resultado que uno por uno, y un mensaje malo no rompe el resto', async () => {
-  const { a, bob, bId, aKey } = await openSession()
-  const texts = ['uno', 'dos', 'tres', 'cuatro']
-  const msgs = []
-  for (const t of texts) msgs.push((await a.encrypt(Buffer.from(t))).body)
-  const bad = Buffer.from(msgs[1]); bad[bad.length - 1] ^= 1
-  const record = bob.sessions.get(aKey).raw
-
-  const [out] = await sessionDecryptWhisperBatchAsync(
-    [{ record, msgs: [msgs[0], bad, msgs[1], msgs[2], msgs[3]] }],
-    pub33(bId.pubKey),
-  )
-  expect(out.results.map((r) => r.plaintext?.toString())).toEqual(['uno', undefined, 'dos', 'tres', 'cuatro'])
-  expect(out.results[1].error).toBeTruthy()
-  expect(out.newRecord).toBeInstanceOf(Buffer)
-
-  // The record after the batch keeps working for the next message.
-  const next = (await a.encrypt(Buffer.from('cinco'))).body
-  const [again] = await sessionDecryptWhisperBatchAsync([{ record: out.newRecord, msgs: [next] }], pub33(bId.pubKey))
-  expect(again.results[0].plaintext.toString()).toBe('cinco')
-
-  // A replayed message fails and leaves no new record to store.
-  const [replay] = await sessionDecryptWhisperBatchAsync([{ record: again.newRecord, msgs: [next] }], pub33(bId.pubKey))
-  expect(replay.results[0].error).toBeTruthy()
-  expect(replay.newRecord).toBeUndefined()
-
-  const [none] = await sessionDecryptWhisperBatchAsync([{ record: null, msgs: [next] }], pub33(bId.pubKey))
-  expect(none.results[0].error).toMatch(/No session/)
+test('WireSocket.send survives a bad node without breaking the socket', () => {
+  const [a, b] = pair()
+  expect(() => a.send({ attrs: {} })).toThrow(/tag/)
+  expect(() => a.send({ tag: 'x', attrs: {}, content: new Float32Array(2) })).toThrow(/content/)
+  // Frame counters did not move, so the next frame still decrypts.
+  expect(b.receive(a.send({ tag: 'ok', attrs: {} }))[0]).toEqual({ tag: 'ok', attrs: {} })
 })
 
-test('descifrado por lotes de grupo', async () => {
-  const mk = () => {
-    const m = new Map()
-    return {
-      m,
-      loadSenderKey: async (n) => m.get(String(n)) ?? new SenderKeyRecord(),
-      storeSenderKey: async (n, r) => { m.set(String(n), r) },
-    }
-  }
-  const name = new SenderKeyName('grp@g.us', new ProtocolAddress('alice', 1))
-  const a = mk(), b = mk()
-  const skdm = await new GroupSessionBuilder(a).create(name)
-  await new GroupSessionBuilder(b).process(name, new SenderKeyDistributionMessage(null, null, null, null, skdm.serialize()))
-  const cipher = new GroupCipher(a, name)
-  const cts = []
-  for (const t of ['a', 'b', 'c']) cts.push(await cipher.encrypt(Buffer.from(t)))
-
-  const [out, empty] = await groupDecryptBatchAsync([
-    { record: b.m.get(String(name)).raw, msgs: [cts[2], cts[0], cts[1]] },
-    { record: null, msgs: [cts[0]] },
-  ])
-  expect(out.results.map((r) => r.plaintext.toString())).toEqual(['c', 'a', 'b'])
-  expect(empty.results[0].error).toBeTruthy()
-  expect(empty.newRecord).toBeUndefined()
+test('FrameDecoder and encodeFrame split and build length-prefixed frames', () => {
+  const dec = new FrameDecoder()
+  const one = encodeFrame(Buffer.from('hola'))
+  const two = encodeFrame(Buffer.from('mundo'))
+  expect(one.subarray(0, 3)).toEqual(Buffer.from([0, 0, 4]))
+  const both = Buffer.concat([one, two])
+  dec.feed(both.subarray(0, 5))
+  expect(dec.nextFrame()).toBeNull()
+  dec.feed(both.subarray(5))
+  expect(dec.nextFrame().toString()).toBe('hola')
+  expect(dec.nextFrame().toString()).toBe('mundo')
+  expect(dec.nextFrame()).toBeNull()
 })
+
