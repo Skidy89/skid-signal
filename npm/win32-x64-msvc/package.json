@@ -1,0 +1,38 @@
+{
+  "name": "@skidy89/signal-protocol-win32-x64-msvc",
+  "version": "0.0.6",
+  "cpu": [
+    "x64"
+  ],
+  "main": "signal.win32-x64-msvc.node",
+  "files": [
+    "signal.win32-x64-msvc.node"
+  ],
+  "description": "Native Signal Protocol and WhatsApp wire layer (Rust, napi-rs) for the pawsocket WhatsApp client.",
+  "keywords": [
+    "signal",
+    "whatsapp",
+    "noise",
+    "napi",
+    "pawsocket"
+  ],
+  "author": "skidy89",
+  "homepage": "https://github.com/Skidy89/skid-signal#readme",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Skidy89/skid-signal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Skidy89/skid-signal/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "os": [
+    "win32"
+  ]
+}
