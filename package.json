@@ -27,10 +27,12 @@
   "packageManager": "yarn@1.22.22",
   "main": "native/index.js",
   "files": [
-    "native"
+    "native/index.js",
+    "native/binding.js",
+    "native/index.d.ts"
   ],
   "scripts": {
-    "build:native": "napi build --release --platform --js-package-name @skidy89/signal --config-path napi.config.json --manifest-path signal/Cargo.toml --output-dir native/ --js index.js",
+    "build:native": "napi build --release --platform --config-path napi.config.json --manifest-path signal/Cargo.toml --output-dir native/ --js binding.js --dts index.d.ts",
     "test": "jest",
     "bench": "node bench/api.bench.mjs"
   },

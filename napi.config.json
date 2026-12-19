@@ -1,6 +1,6 @@
 {
   "binaryName": "signal",
-  "packageName": "@skidy89/signal",
+  "packageName": "@skidy89/signal-protocol",
   "targets": [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
