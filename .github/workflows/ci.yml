@@ -132,24 +132,46 @@ jobs:
             echo "Tag ($TAG) != package.json ($PKG)"; exit 1
           fi
       - run: yarn install --frozen-lockfile
+      # One folder per target: artifacts/bindings-<target>/
       - uses: actions/download-artifact@v4
         with:
-          path: native
+          path: artifacts
           pattern: bindings-*
-          merge-multiple: true
-      - name: Verificar que estan todos los binarios
+      # The root package ships only the JS loader and the types. Take the
+      # generated ones from the linux x64 build so they match this version.
+      - name: Loader y tipos generados
+        run: cp artifacts/bindings-x86_64-unknown-linux-gnu/binding.js artifacts/bindings-x86_64-unknown-linux-gnu/index.d.ts native/
+      # Moves each signal.<platform>.node into npm/<platform>/.
+      - name: Repartir los binarios en npm/<plataforma>
+        run: yarn napi artifacts --config-path napi.config.json --output-dir artifacts --npm-dir npm
+      # Sets the version of every platform package and writes
+      # optionalDependencies into package.json. Fails if a binary is missing.
+      - name: Preparar los paquetes por plataforma
+        run: node scripts/prepare-publish.mjs
+      - name: Contenido de los paquetes
         run: |
-          expected="darwin-arm64 darwin-x64 linux-arm64-gnu linux-arm64-musl linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-x64-msvc"
-          missing=0
-          for t in $expected; do
-            if [ ! -f "native/signal.$t.node" ]; then echo "Falta native/signal.$t.node"; missing=1; fi
-          done
-          [ "$missing" = 0 ]
-      - name: Contenido del paquete
-        run: |
-          ls native/*.node
+          for dir in npm/*/; do (cd "$dir" && npm pack --dry-run); done
           npm pack --dry-run
+          npm pack --dry-run --json | node -e "
+            const files = JSON.parse(require('fs').readFileSync(0, 'utf8'))[0].files.map(f => f.path)
+            const binaries = files.filter(f => f.endsWith('.node'))
+            if (binaries.length) { console.error('The root package must not ship .node files: ' + binaries.join(', ')); process.exit(1) }
+          "
+      # Platform packages first, root last: the root's optionalDependencies
+      # point at them, so they must exist before anyone installs the root.
+      # A version that is already on npm is skipped, so a failed run can be
+      # re-run without "cannot publish over" errors.
       - name: Publish
         run: |
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then DIST_TAG=next; else DIST_TAG=latest; fi
-          npm publish --provenance --access public --tag "$DIST_TAG"
+          VERSION="$(node -p "require('./package.json').version")"
+          publish() {
+            local name; name="$(node -p "require('./$1/package.json').name")"
+            if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "$name@$VERSION is already on npm, skipping"
+              return
+            fi
+            (cd "$1" && npm publish --provenance --access public --tag "$DIST_TAG")
+          }
+          for dir in npm/*; do publish "$dir"; done
+          publish .
