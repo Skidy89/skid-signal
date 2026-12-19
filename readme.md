@@ -32,9 +32,29 @@ npm install @skidy89/signal-protocol
 bun add @skidy89/signal-protocol
 ```
 
-The package ships prebuilt binaries for Linux (x64 and arm64, glibc and musl),
-Windows (x64 and arm64) and macOS (x64 and arm64). For any other target,
-build from source (see below).
+Prebuilt binaries cover Linux (x64 and arm64, glibc and musl), Windows (x64
+and arm64) and macOS (x64 and arm64). Each one is its own small package
+(`@skidy89/signal-protocol-linux-x64-gnu`, `-darwin-arm64`, ...) listed in
+`optionalDependencies`, so npm, yarn, pnpm and bun download only the one for
+your machine (4 to 5 MB). For any other target, build from source (see below).
+
+If the binary is missing (for example after `npm install --omit=optional`),
+loading the package throws an error with code `ERR_SKID_SIGNAL_NO_BINDING`
+that names the package to install.
+
+### Docker images and `bun build --compile`
+
+The package manager picks the binary for the machine that runs the install.
+To install or bundle for another platform, ask for it explicitly:
+
+```sh
+npm install --os=linux --cpu=arm64 --libc=glibc   # e.g. an arm64 image built on x64
+bun install --os=linux --cpu=arm64
+bun install --os='*' --cpu='*'                    # every binary, for several --target builds
+```
+
+`bun build --compile` embeds only the binary that is installed, so a
+`--target=bun-linux-arm64` build needs the arm64 package in `node_modules`.
 
 ## Quick start
 
@@ -91,7 +111,7 @@ The full list of exports, with arguments, return values and errors, is in
 
 ```sh
 yarn install
-yarn build:native   # cargo build --release + regenerate native/index.{js,d.ts}
+yarn build:native   # cargo build --release + regenerate native/binding.js and native/index.d.ts
 ```
 
 Requirements: Rust 1.85 or newer, `protoc` (protobuf compiler), Node.js 18+.
@@ -116,7 +136,9 @@ package's JS surface.
 | `signal/src/` | The napi crate: the JS-facing functions and classes. |
 | `signal/src/check/` | Vendored crates (binary node codec, Noise, libsignal core, app state, VoIP, protobufs). |
 | `signal/compat/` | Small shims that replace upstream crates. |
-| `native/` | The built addon and its generated `index.js` / `index.d.ts`. |
+| `native/` | `index.js` (entry point), the generated loader `binding.js` and types `index.d.ts`; a local build also puts its `.node` here. |
+| `npm/` | One package per platform (`package.json` + readme). CI drops each binary in at publish time. |
+| `scripts/prepare-publish.mjs` | Sets platform package versions and the root `optionalDependencies` before publishing. |
 | `__tests__/`, `test/` | Jest tests and their helpers. |
 | `bench/` | Benchmarks. |
 
