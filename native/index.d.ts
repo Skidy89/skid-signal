@@ -97,6 +97,48 @@ export declare class RelayChannel {
  * in JS (as in Baileys' `noise-handler.ts`, after `finishInit`), or with
  * `NoiseXxHandshake.finishSocket()` when the handshake ran here.
  */
+/**
+ * 1:1 session records kept deserialized on the Rust side, keyed by the
+ * signal address the caller already uses for its store.
+ *
+ * Encrypting and decrypting change the record in the cache and mark it
+ * dirty; nothing is serialized per message. The caller must write the dirty
+ * records back to its store with `takeDirty()` (for example after each burst
+ * of messages and before closing). A record that is never flushed is lost
+ * on a crash, and the next message from that contact will not decrypt.
+ */
+export declare class SessionCache {
+  /**
+   * `maxEntries` (default 4096) caps how many records stay in memory. When
+   * full, `load` drops a record that has no pending changes; dirty records
+   * are never dropped.
+   */
+  constructor(maxEntries?: number | undefined | null)
+  get size(): number
+  has(address: string): boolean
+  /** Put a stored record in the cache, replacing any cached one. Not dirty. */
+  load(address: string, record: Uint8Array): void
+  /**
+   * Encrypt against the cached record. Packed as
+   * `[u8 msgType][u32 registrationId][body]`. Throws if the address is not
+   * loaded.
+   */
+  encrypt(address: string, plaintext: Uint8Array, ourIdentityPub: Uint8Array, ourRegistrationId: number): Buffer
+  /**
+   * Decrypt a `msg` against the cached record and return the plaintext.
+   * A bad message throws and leaves the record as it was.
+   */
+  decryptWhisper(address: string, msg: Uint8Array, ourIdentityPub: Uint8Array): Buffer
+  /** Serialize every record changed since the last call, and mark them clean. */
+  takeDirty(): Array<DirtyRecord>
+  /** The cached record, serialized, or `null`. Does not change dirty state. */
+  get(address: string): Buffer | null
+  /** Drop one record (pending changes included). Returns whether it was there. */
+  delete(address: string): boolean
+  /** Drop every record (pending changes included). */
+  clear(): void
+}
+
 export declare class WireSocket {
   /**
    * Build the transport from the two 32-byte keys a finished Noise handshake
@@ -133,6 +175,11 @@ export declare function appStateIndexMac(index: Buffer, key: Buffer): Buffer
 export declare function appStateLthash(base: Buffer, subtract: Array<Buffer>, add: Array<Buffer>): Buffer
 
 export declare function calculateAgreement(pubKey: Buffer, privKey: Buffer): Buffer
+
+export interface DirtyRecord {
+  address: string
+  record: Buffer
+}
 
 export interface CreateKeyPair {
   pubKey: Buffer
@@ -210,7 +257,19 @@ export declare function groupDecryptBatch(senders: Array<DecryptBatchIn>): Array
 
 export declare function groupDecryptBatchAsync(senders: Array<DecryptBatchIn>): Promise<Array<DecryptBatchOut>>
 
+/**
+ * Decrypt one `skmsg`. Same result as `groupDecryptBatch` with one message,
+ * packed as `[u32 plaintextLen][plaintext][newRecord]`.
+ */
+export declare function groupDecryptPacked(record: Uint8Array, msg: Uint8Array): Buffer
+
 export declare function groupEncryptWithSkdm(record: Buffer | undefined | null, plaintext: Buffer, legacyIterations?: boolean | undefined | null): GroupEncryptWithSkdmResult
+
+/**
+ * Encrypt with a sender key, without building a new SKDM. Packed as
+ * `[u32 ciphertextLen][ciphertext][newRecord]`.
+ */
+export declare function groupEncryptPacked(record: Uint8Array, plaintext: Uint8Array, legacyIterations?: boolean | undefined | null): Buffer
 
 export interface GroupEncryptWithSkdmResult {
   ciphertext: Buffer
@@ -293,6 +352,13 @@ export declare function sessionDecryptWhisperBatch(sessions: Array<DecryptBatchI
 export declare function sessionDecryptWhisperBatchAsync(sessions: Array<DecryptBatchIn>, ourIdentityPub: Buffer): Promise<Array<DecryptBatchOut>>
 
 /**
+ * Decrypt one `msg` (WhisperMessage). Same result as
+ * `sessionDecryptWhisperBatch` with one message, packed as
+ * `[u32 plaintextLen][plaintext][newRecord]`.
+ */
+export declare function sessionDecryptWhisperPacked(record: Uint8Array, msg: Uint8Array, ourIdentityPub: Uint8Array): Buffer
+
+/**
  * `sessionEncryptManyAsync` without the async round trip. Encrypting one
  * message is a few microseconds of work, while handing it to the thread pool
  * and back costs several times that. The calling thread waits for the result:
@@ -303,6 +369,12 @@ export declare function sessionDecryptWhisperBatchAsync(sessions: Array<DecryptB
 export declare function sessionEncryptMany(items: Array<EncryptItemIn>, ourIdentityPub: Buffer, ourRegistrationId: number): Array<EncryptManyItem>
 
 export declare function sessionEncryptManyAsync(items: Array<EncryptItemIn>, ourIdentityPub: Buffer, ourRegistrationId: number): Promise<Array<EncryptManyItem>>
+
+/**
+ * Encrypt one 1:1 message. Same result as `sessionEncryptMany` with one item,
+ * packed as `[u8 msgType][u32 registrationId][u32 bodyLen][body][newRecord]`.
+ */
+export declare function sessionEncryptPacked(record: Uint8Array, plaintext: Uint8Array, ourIdentityPub: Uint8Array, ourRegistrationId: number): Buffer
 
 export declare function sessionHaveOpen(record: Buffer): boolean
 

@@ -2,6 +2,7 @@ pub mod appstate;
 pub mod batch;
 pub mod jid;
 pub mod crypto;
+pub mod packed;
 pub mod curve;
 pub mod group;
 pub mod noise;
