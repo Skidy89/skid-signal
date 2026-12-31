@@ -168,6 +168,23 @@ export declare class WireSocket {
 
 export declare function appStateContentMac(operation: number, data: Buffer, keyId: Buffer, key: Buffer): Buffer
 
+/**
+ * Check and decrypt many app-state mutations in one call, instead of two
+ * HMACs and an AES decipher per mutation from JS. Past 32 mutations they
+ * are spread over the rayon pool.
+ *
+ * `blobs` holds each mutation's `value.blob` (IV, ciphertext, 32-byte value
+ * MAC) back to back, with their lengths in `blobLengths`; `indexMacs` holds
+ * each `index.blob` (32 bytes) back to back; `operations` has one byte per
+ * mutation, 0 for SET and 1 for REMOVE. All use one key.
+ *
+ * Returns, for each mutation in order, `[u8 status][u32 LE length][data]`:
+ * status 0 with the decrypted `SyncActionData` bytes, or 1 (value MAC
+ * mismatch), 2 (index MAC mismatch) or 3 (incomplete or undecryptable record)
+ * with no data.
+ */
+export declare function appStateDecryptMutations(keyId: Uint8Array, valueEncryptionKey: Uint8Array, valueMacKey: Uint8Array, indexKey: Uint8Array, operations: Uint8Array, blobs: Uint8Array, blobLengths: Uint32Array, indexMacs: Uint8Array): Buffer
+
 export declare function appStateExpandKeys(masterKey: Buffer): ExpandedAppStateKeys
 
 export declare function appStateIndexMac(index: Buffer, key: Buffer): Buffer

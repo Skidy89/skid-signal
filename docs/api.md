@@ -357,6 +357,7 @@ interface CreateKeyPair { pubKey: Buffer; privKey: Buffer }   // 33 and 32 bytes
 | `appStateLthash(base: Buffer, subtract: Buffer[], add: Buffer[]): Buffer` | Update a 128-byte LTHash: remove the `subtract` value MACs and add the `add` ones. Throws if `base` is not 128 bytes. |
 | `appStateIndexMac(index: Buffer, key: Buffer): Buffer` | HMAC-SHA256 of a mutation index. |
 | `appStateContentMac(operation: number, data: Buffer, keyId: Buffer, key: Buffer): Buffer` | Value MAC of a mutation. `operation` is 0 (SET) or 1 (REMOVE). Throws for another operation or an empty key. |
+| `appStateDecryptMutations(keyId, valueEncryptionKey, valueMacKey, indexKey, operations, blobs, blobLengths, indexMacs): Buffer` | Check both MACs and decrypt many mutations in one call (in parallel past 32). `operations`: one byte each, 0 SET or 1 REMOVE. `blobs`: the `value.blob`s back to back, lengths in `blobLengths` (`Uint32Array`). `indexMacs`: the 32-byte `index.blob`s back to back. Returns `[u8 status][u32 LE length][data]` per mutation: 0 with the `SyncActionData` bytes, 1 value MAC mismatch, 2 index MAC mismatch, 3 incomplete record. Throws if the inputs disagree. |
 
 ---
 
