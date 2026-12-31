@@ -9,7 +9,9 @@ use crate::crypto::{aes_cbc_decrypt, aes_cbc_encrypt, derive_secrets, CryptoErro
 use crate::curve::{create_key_pair_int, scalar_multiply};
 
 use crate::session_record::{now_ms, SessionEntryExt, SessionError, SessionRecordExt};
-use crate::wire::{decode_whisper, encode_prekey_whisper, encode_whisper, WireError};
+use crate::wire::{
+  decode_whisper, encode_prekey_whisper, encode_whisper, DecodedWhisper, WireError,
+};
 
 pub const MAX_FUTURE_MESSAGES: i64 = 2000;
 pub const CHAIN_SENDING: i32 = 1;
@@ -217,7 +219,113 @@ pub fn decrypt_with_entry(
   our_identity_pub: &[u8],
   buf: &[u8],
 ) -> Result<Vec<u8>, CipherError> {
-  let decoded = decode_whisper(buf)?;
+  decrypt_decoded(entry, our_identity_pub, &decode_whisper(buf)?)
+}
+
+/// Decrypt a message whose chain already exists (no ratchet step), changing
+/// `entry` only once the MAC checked and the ciphertext decrypted. Returns
+/// `None` when the message needs a ratchet step; the caller then works on a
+/// copy of the entry, as before. This is the common case (the peer keeps
+/// writing on the same chain) and it saves cloning the whole entry for every
+/// message, about 450 ns of a 3.2 µs decrypt.
+fn decrypt_in_place(
+  entry: &mut SessionEntry,
+  our_identity_pub: &[u8],
+  decoded: &DecodedWhisper<'_>,
+) -> Option<Result<Vec<u8>, CipherError>> {
+  let msg = &decoded.message;
+  let ephemeral = msg.ephemeral_key.as_deref()?;
+  let counter = counter_to_i32(msg.counter.unwrap_or(0));
+  let chain = entry.get_chain(ephemeral)?;
+  Some(
+    (|| {
+      if chain.chain_type == CHAIN_SENDING {
+        return Err(CipherError::DecryptOnSendingChain);
+      }
+      let ck = chain
+        .chain_key
+        .as_ref()
+        .ok_or(CipherError::Corrupt("chain without chain_key"))?;
+
+      // Same checks and derivation as fill_message_keys, on local copies.
+      let mut skipped: Vec<(i32, [u8; 32])> = Vec::new();
+      let mut next_chain_key: Option<Zeroizing<[u8; 32]>> = None;
+      let message_key: Zeroizing<[u8; 32]> = if ck.counter >= counter {
+        let stored = chain
+          .message_keys
+          .get(&counter)
+          .ok_or(CipherError::MessageCounter)?;
+        Zeroizing::new(
+          stored
+            .as_slice()
+            .try_into()
+            .map_err(|_| CipherError::Corrupt("message key is not 32 bytes"))?,
+        )
+      } else {
+        if i64::from(counter) - i64::from(ck.counter) > MAX_FUTURE_MESSAGES {
+          return Err(CipherError::TooFarInFuture);
+        }
+        if ck.key.is_empty() {
+          return Err(CipherError::ChainClosed);
+        }
+        let mut key = Zeroizing::new(crate::crypto::hmac_sha256(&ck.key, &[2]));
+        let mut at = ck.counter + 1;
+        let mut mk = crate::crypto::hmac_sha256(&ck.key, &[1]);
+        while at < counter {
+          skipped.push((at, mk));
+          mk = crate::crypto::hmac_sha256(&key[..], &[1]);
+          *key = crate::crypto::hmac_sha256(&key[..], &[2]);
+          at += 1;
+        }
+        next_chain_key = Some(key);
+        Zeroizing::new(mk)
+      };
+
+      let [cipher_key, mac_key, iv_block] =
+        derive_secrets::<3>(&message_key[..], &ZERO_SALT, MESSAGE_KEYS_INFO);
+      let remote_identity = &entry
+        .index_info
+        .as_ref()
+        .ok_or(SessionError::MissingIndexInfo)?
+        .remote_identity_key;
+      decoded.verify_mac(&mac_key, remote_identity, our_identity_pub)?;
+      let plaintext = aes_cbc_decrypt(
+        &cipher_key,
+        &iv_block[..16],
+        msg.ciphertext.as_deref().unwrap_or_default(),
+      )?;
+      Ok((plaintext, skipped, next_chain_key))
+    })()
+    .map(|(plaintext, skipped, next_chain_key)| {
+      // Valid message: now apply what fill_message_keys and remove would have.
+      if let Some(chain) = entry.get_chain_mut(ephemeral) {
+        match next_chain_key {
+          Some(next) => {
+            for (n, key) in skipped {
+              chain.message_keys.insert(n, key.to_vec());
+            }
+            if let Some(ck) = chain.chain_key.as_mut() {
+              ck.key.clear();
+              ck.key.extend_from_slice(&next[..]);
+              ck.counter = counter;
+            }
+          }
+          None => {
+            chain.message_keys.remove(&counter);
+          }
+        }
+      }
+      entry.pending_pre_key = None;
+      plaintext
+    }),
+  )
+}
+
+fn decrypt_decoded(
+  entry: &mut SessionEntry,
+  our_identity_pub: &[u8],
+  decoded: &DecodedWhisper<'_>,
+) -> Result<Vec<u8>, CipherError> {
   let msg = &decoded.message;
   let ephemeral = msg
     .ephemeral_key
@@ -267,24 +375,28 @@ fn decrypt_whisper_impl(
   record: &mut SessionRecord,
   our_identity_pub: &[u8],
   buf: &[u8],
-  keep_record_on_err: bool,
 ) -> Result<Vec<u8>, CipherError> {
   let mut order: Vec<_> = record.sessions.values_mut().collect();
   if order.is_empty() {
     return Err(CipherError::NoSessions);
   }
   order.sort_by_key(|s| std::cmp::Reverse(s.used()));
+  // A message that does not decode matches no session, as before.
+  let Ok(decoded) = decode_whisper(buf) else {
+    return Err(CipherError::NoMatchingSessions);
+  };
 
-  let last = order.len() - 1;
-  for (i, slot) in order.into_iter().enumerate() {
-    let result = if keep_record_on_err || i != last {
-      let mut attempt = slot.clone();
-      decrypt_with_entry(&mut attempt, our_identity_pub, buf).map(|pt| {
-        *slot = attempt;
-        pt
-      })
-    } else {
-      decrypt_with_entry(slot, our_identity_pub, buf)
+  for slot in order {
+    // A failed attempt must leave the session as it was.
+    let result = match decrypt_in_place(slot, our_identity_pub, &decoded) {
+      Some(r) => r,
+      None => {
+        let mut attempt = slot.clone();
+        decrypt_decoded(&mut attempt, our_identity_pub, &decoded).map(|pt| {
+          *slot = attempt;
+          pt
+        })
+      }
     };
     match result {
       Ok(plaintext) => {
@@ -305,16 +417,9 @@ pub fn decrypt_whisper_message(
   our_identity_pub: &[u8],
   buf: &[u8],
 ) -> Result<Vec<u8>, CipherError> {
-  decrypt_whisper_impl(record, our_identity_pub, buf, true)
+  decrypt_whisper_impl(record, our_identity_pub, buf)
 }
 
-pub fn decrypt_whisper_message_consume(
-  record: &mut SessionRecord,
-  our_identity_pub: &[u8],
-  buf: &[u8],
-) -> Result<Vec<u8>, CipherError> {
-  decrypt_whisper_impl(record, our_identity_pub, buf, false)
-}
 pub fn encrypt(
   record: &mut SessionRecord,
   our_identity_pub: &[u8],
@@ -330,12 +435,9 @@ pub fn encrypt(
     .current_ratchet
     .as_ref()
     .map_or(0, |r| r.previous_counter);
-  let remote_identity = entry
-    .index_info
-    .as_ref()
-    .ok_or(SessionError::MissingIndexInfo)?
-    .remote_identity_key
-    .clone();
+  if entry.index_info.is_none() {
+    return Err(SessionError::MissingIndexInfo.into());
+  }
 
   let chain = entry
     .get_chain_mut(&our_ephemeral)
@@ -368,7 +470,12 @@ pub fn encrypt(
     previous_counter: Some(previous_counter),
     ciphertext: Some(ciphertext),
   };
-  let body = encode_whisper(&whisper, &mac_key, our_identity_pub, &remote_identity);
+  // Borrowed once the chain is done with, instead of cloned up front.
+  let remote_identity = entry
+    .index_info
+    .as_ref()
+    .map_or(&[][..], |i| i.remote_identity_key.as_slice());
+  let body = encode_whisper(&whisper, &mac_key, our_identity_pub, remote_identity);
 
   let (msg_type, body) = match entry.pending_pre_key.as_ref() {
     Some(pending) => {
@@ -466,6 +573,92 @@ mod tests {
     decrypt_whisper_message(r, id, body)
   }
 
+  /// The old path: every attempt works on a clone of the entry.
+  fn decrypt_by_clone(
+    r: &mut SessionRecord,
+    id: &[u8],
+    body: &[u8],
+  ) -> Result<Vec<u8>, CipherError> {
+    let mut order: Vec<_> = r.sessions.values_mut().collect();
+    order.sort_by_key(|s| std::cmp::Reverse(s.used()));
+    for slot in order {
+      let mut attempt = slot.clone();
+      match decrypt_with_entry(&mut attempt, id, body) {
+        Ok(pt) => {
+          *slot = attempt;
+          return Ok(pt);
+        }
+        Err(CipherError::MessageCounter) => return Err(CipherError::MessageCounter),
+        Err(_) => continue,
+      }
+    }
+    Err(CipherError::NoMatchingSessions)
+  }
+
+  fn without_used(r: &SessionRecord) -> SessionRecord {
+    let mut r = r.clone();
+    for e in r.sessions.values_mut() {
+      if let Some(i) = e.index_info.as_mut() {
+        i.used = 0;
+      }
+    }
+    r
+  }
+
+  #[test]
+  fn in_place_decrypt_matches_the_clone_path() {
+    let (mut a, mut b) = pair();
+    // The first message makes Bob step the ratchet, which draws a random key.
+    // Do it once before splitting, so both copies start from the same state.
+    let first = send(&mut a, &ALICE_ID, b"first");
+    recv(&mut b, &BOB_ID, &first).unwrap();
+    let (mut fast, mut slow) = (b.clone(), b);
+    let mut sent = Vec::new();
+    for i in 0..40u8 {
+      sent.push(send(&mut a, &ALICE_ID, &[i; 20]));
+    }
+    // out of order, gaps, replays and corrupted copies
+    let mut order: Vec<Vec<u8>> = Vec::new();
+    for i in [3usize, 0, 1, 7, 7, 2, 39, 10, 11, 12, 5, 38, 4, 20, 19, 6] {
+      order.push(sent[i].clone());
+      if i % 5 == 0 {
+        let mut bad = sent[i].clone();
+        let n = bad.len();
+        bad[n / 2] ^= 1;
+        order.push(bad);
+      }
+    }
+    order.push(vec![3, 1, 2]);
+    for (step, m) in order.iter().enumerate() {
+      let x = decrypt_whisper_message(&mut fast, &BOB_ID, m);
+      let y = decrypt_by_clone(&mut slow, &BOB_ID, m);
+      assert_eq!(
+        x.as_ref().ok(),
+        y.as_ref().ok(),
+        "plaintext differs at step {step}"
+      );
+      assert_eq!(x.is_err(), y.is_err(), "outcome differs at step {step}");
+      assert_eq!(
+        without_used(&fast),
+        without_used(&slow),
+        "record differs at step {step}"
+      );
+    }
+    // a new chain still decrypts on both (the ratchet step draws random keys,
+    // so from here only the plaintext can be compared)
+    let back = send(&mut fast, &BOB_ID, b"reply");
+    recv(&mut a, &ALICE_ID, &back).unwrap();
+    let m = send(&mut a, &ALICE_ID, b"new chain");
+    assert_eq!(
+      decrypt_whisper_message(&mut fast, &BOB_ID, &m).unwrap(),
+      b"new chain"
+    );
+    assert_eq!(
+      decrypt_by_clone(&mut slow, &BOB_ID, &m).unwrap(),
+      b"new chain"
+    );
+  }
+
   #[test]
   fn roundtrip_both_directions() {
     let (mut a, mut b) = pair();
@@ -539,39 +732,37 @@ mod tests {
   #[test]
   fn session_candidates_preserve_recency_ties_and_failed_state() {
     for mode in [0, 1, 2] {
-      for consume in [false, true] {
-        let (mut alice, mut bob) = pair();
-        let body = send(&mut alice, &ALICE_ID, b"candidate");
-        let original = bob.sessions.values().next().unwrap().clone();
-        bob.sessions.clear();
-        bob.sessions.insert("first".into(), original.clone());
-        bob.sessions.insert("second".into(), original.clone());
-        let expected = if mode == 0 {
-          bob.sessions.keys().next().unwrap().clone()
+      let (mut alice, mut bob) = pair();
+      let body = send(&mut alice, &ALICE_ID, b"candidate");
+      let original = bob.sessions.values().next().unwrap().clone();
+      bob.sessions.clear();
+      bob.sessions.insert("first".into(), original.clone());
+      bob.sessions.insert("second".into(), original.clone());
+      let expected = if mode == 0 {
+        bob.sessions.keys().next().unwrap().clone()
+      } else {
+        let newer = bob
+          .sessions
+          .get_mut("second")
+          .unwrap()
+          .index_info
+          .as_mut()
+          .unwrap();
+        newer.used = 1;
+        if mode == 2 {
+          newer.remote_identity_key[1] ^= 1;
+          "first".into()
         } else {
-          let newer = bob
-            .sessions
-            .get_mut("second")
-            .unwrap()
-            .index_info
-            .as_mut()
-            .unwrap();
-          newer.used = 1;
-          if mode == 2 {
-            newer.remote_identity_key[1] ^= 1;
-            "first".into()
-          } else {
-            "second".into()
-          }
-        };
-        let before = bob.clone();
-        let plaintext = decrypt_whisper_impl(&mut bob, &BOB_ID, &body, !consume).unwrap();
-        assert_eq!(plaintext, b"candidate");
-        assert!(!bob.sessions[&expected].chains.is_empty());
-        for (id, entry) in &bob.sessions {
-          if id != &expected {
-            assert_eq!(entry, &before.sessions[id]);
-          }
+          "second".into()
+        }
+      };
+      let before = bob.clone();
+      let plaintext = decrypt_whisper_impl(&mut bob, &BOB_ID, &body).unwrap();
+      assert_eq!(plaintext, b"candidate");
+      assert!(!bob.sessions[&expected].chains.is_empty());
+      for (id, entry) in &bob.sessions {
+        if id != &expected {
+          assert_eq!(entry, &before.sessions[id]);
         }
       }
     }

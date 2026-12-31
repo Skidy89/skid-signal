@@ -43,6 +43,20 @@ fn key_id(key: &[u8]) -> String {
   B64.encode(key)
 }
 
+/// Run `f` with the base64 id of a chain key, built on the stack, so looking a
+/// chain up allocates nothing. Ratchet keys are 33 bytes (44 characters).
+#[inline]
+fn with_key_id<R>(key: &[u8], f: impl FnOnce(&str) -> R) -> R {
+  let mut buf = [0u8; 64];
+  match B64.encode_slice(key, &mut buf) {
+    Ok(n) => match std::str::from_utf8(&buf[..n]) {
+      Ok(id) => f(id),
+      Err(_) => f(&key_id(key)),
+    },
+    Err(_) => f(&key_id(key)),
+  }
+}
+
 fn check_version(record: &SessionRecord) -> Result<()> {
   match record.version.as_str() {
     "" | SESSION_RECORD_VERSION => Ok(()),
@@ -114,17 +128,15 @@ impl SessionEntryExt for SessionEntry {
   }
 
   fn get_chain(&self, key: &[u8]) -> Option<&Chain> {
-    self.chains.get(&key_id(key))
+    with_key_id(key, |id| self.chains.get(id))
   }
 
   fn get_chain_mut(&mut self, key: &[u8]) -> Option<&mut Chain> {
-    self.chains.get_mut(&key_id(key))
+    with_key_id(key, |id| self.chains.get_mut(id))
   }
 
   fn delete_chain(&mut self, key: &[u8]) -> Result<()> {
-    self
-      .chains
-      .remove(&key_id(key))
+    with_key_id(key, |id| self.chains.remove(id))
       .map(|_| ())
       .ok_or(SessionError::NotFound)
   }
