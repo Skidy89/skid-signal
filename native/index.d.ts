@@ -255,8 +255,6 @@ export declare function generateKeyPairs(count: number): Array<CreateKeyPair>
 
 export declare function generateKeyPairsAsync(count: number, signal?: AbortSignal | undefined | null): Promise<Array<CreateKeyPair>>
 
-export declare function groupCreateDistributionMessage(record?: Buffer | undefined | null): GroupSkdmResult
-
 /**
  * Decrypt `skmsg` (SenderKeyMessage) ciphertexts for many group senders in
  * one call. One entry per sender key (group + author), messages in arrival
@@ -292,23 +290,9 @@ export interface GroupEncryptWithSkdmResult {
 
 export declare function groupProcessDistributionMessage(record: Buffer | undefined | null, skdm: Buffer): Buffer
 
-export interface GroupSkdmResult {
-  skdm: Buffer
-  newRecord: Buffer
-}
-
 export interface KeyPairIn {
   pubKey: Buffer
   privKey: Buffer
-}
-
-/** The parts of a WhatsApp JID such as `5215512345678:3@s.whatsapp.net`. */
-export interface ParsedJid {
-  user: string
-  server: string
-  agent: number
-  device: number
-  integrator: number
 }
 
 export interface ParsedPreKeyMessage {
@@ -318,9 +302,6 @@ export interface ParsedPreKeyMessage {
   baseKey: Buffer
   identityKey: Buffer
 }
-
-/** Splits a JID string into its parts. Throws `Invalid JID` on malformed input. */
-export declare function parseJid(value: string): ParsedJid
 
 export declare function parsePrekeyMessage(msg: Buffer): ParsedPreKeyMessage
 
@@ -427,4 +408,3 @@ export interface VoipOutput {
   timeout?: number
 }
 
-export declare function waConnHeader(): Buffer

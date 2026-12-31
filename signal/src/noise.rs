@@ -10,11 +10,6 @@ fn js_err(error: impl std::fmt::Display) -> napi::Error {
 }
 
 #[napi]
-pub fn wa_conn_header() -> Buffer {
-  Buffer::from(WA_CONN_HEADER.to_vec())
-}
-
-#[napi]
 pub fn encode_frame(payload: Buffer, header: Option<Buffer>) -> napi::Result<Buffer> {
   encode_noise_frame(&payload, header.as_deref())
     .map(Buffer::from)

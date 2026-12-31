@@ -42,7 +42,7 @@ test('sessionDecryptWhisperBatch keeps order, survives a bad message and fails w
 })
 
 test('groupDecryptBatch decrypts like groupDecryptBatchAsync', async () => {
-  const created = lib.groupCreateDistributionMessage(null)
+  const created = lib.groupEncryptWithSkdm(null, Buffer.alloc(0))
   const receiver = lib.groupProcessDistributionMessage(null, created.skdm)
   let sender = created.newRecord
   const cts = []

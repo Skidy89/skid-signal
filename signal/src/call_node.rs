@@ -123,8 +123,14 @@ fn node_to_json(node: &NodeRef<'_>) -> Value {
     None => Value::Null,
     Some(c) => {
       let (key, value) = match c {
-        NodeContentRef::Nodes(children) => ("Nodes", Value::Array(children.iter().map(node_to_json).collect())),
-        NodeContentRef::Bytes(b) => ("Bytes", Value::Array(b.iter().map(|&x| Value::from(x)).collect())),
+        NodeContentRef::Nodes(children) => (
+          "Nodes",
+          Value::Array(children.iter().map(node_to_json).collect()),
+        ),
+        NodeContentRef::Bytes(b) => (
+          "Bytes",
+          Value::Array(b.iter().map(|&x| Value::from(x)).collect()),
+        ),
         NodeContentRef::String(s) => ("String", Value::String((**s).to_owned())),
       };
       let mut m = Map::with_capacity(1);

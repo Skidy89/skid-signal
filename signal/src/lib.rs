@@ -1,12 +1,11 @@
 pub mod appstate;
 pub mod batch;
 pub mod call_node;
-pub mod jid;
 pub mod crypto;
-pub mod packed;
 pub mod curve;
 pub mod group;
 pub mod noise;
+pub mod packed;
 pub mod session_cipher;
 pub mod session_record;
 pub mod tasks;
@@ -192,26 +191,10 @@ fn group_record_from(record: Option<Buffer>) -> napi::Result<SenderKeyRecord> {
 }
 
 #[napi(object)]
-pub struct GroupSkdmResult {
-  pub skdm: Buffer,
-  pub new_record: Buffer,
-}
-
-#[napi(object)]
 pub struct GroupEncryptWithSkdmResult {
   pub ciphertext: Buffer,
   pub skdm: Buffer,
   pub new_record: Buffer,
-}
-
-#[napi]
-pub fn group_create_distribution_message(record: Option<Buffer>) -> napi::Result<GroupSkdmResult> {
-  let mut rec = group_record_from(record)?;
-  let skdm = group::create_distribution_message(&mut rec).map_err(js_err)?;
-  Ok(GroupSkdmResult {
-    skdm: skdm.into(),
-    new_record: group::serialize_record(&rec).into(),
-  })
 }
 
 #[napi]

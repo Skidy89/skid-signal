@@ -60,7 +60,7 @@ test('sessionDecryptWhisperPacked gives the same bytes as sessionDecryptWhisperB
 })
 
 test('groupEncryptPacked and groupDecryptPacked round-trip and match groupDecryptBatch', () => {
-  const created = lib.groupCreateDistributionMessage(null)
+  const created = lib.groupEncryptWithSkdm(null, Buffer.alloc(0))
   let sender = created.newRecord
   let viaBatch = lib.groupProcessDistributionMessage(null, created.skdm)
   let viaPacked = viaBatch
