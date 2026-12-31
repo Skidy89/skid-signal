@@ -202,6 +202,12 @@ export declare function groupCreateDistributionMessage(record?: Buffer | undefin
  * one call. One entry per sender key (group + author), messages in arrival
  * order.
  */
+/**
+ * `groupDecryptBatchAsync` without the async round trip; see
+ * `sessionDecryptWhisperBatch`.
+ */
+export declare function groupDecryptBatch(senders: Array<DecryptBatchIn>): Array<DecryptBatchOut>
+
 export declare function groupDecryptBatchAsync(senders: Array<DecryptBatchIn>): Promise<Array<DecryptBatchOut>>
 
 export declare function groupEncryptWithSkdm(record: Buffer | undefined | null, plaintext: Buffer, legacyIterations?: boolean | undefined | null): GroupEncryptWithSkdmResult
@@ -277,7 +283,24 @@ export declare function sessionDecryptPrekeyAsync(record: Buffer | undefined | n
  * through `sessionDecryptPrekeyAsync`, because it needs the prekeys from the
  * store and usually arrives alone.
  */
+/**
+ * `sessionDecryptWhisperBatchAsync` without the async round trip, which costs
+ * more than decrypting a message. The calling thread waits; several entries
+ * are spread over the rayon pool, as in the async version.
+ */
+export declare function sessionDecryptWhisperBatch(sessions: Array<DecryptBatchIn>, ourIdentityPub: Buffer): Array<DecryptBatchOut>
+
 export declare function sessionDecryptWhisperBatchAsync(sessions: Array<DecryptBatchIn>, ourIdentityPub: Buffer): Promise<Array<DecryptBatchOut>>
+
+/**
+ * `sessionEncryptManyAsync` without the async round trip. Encrypting one
+ * message is a few microseconds of work, while handing it to the thread pool
+ * and back costs several times that. The calling thread waits for the result:
+ * one item is encrypted right there, several are spread over the rayon pool.
+ * Reads the buffers in place instead of copying them. Keep very large
+ * fan-outs on the async version, since this one holds the event loop.
+ */
+export declare function sessionEncryptMany(items: Array<EncryptItemIn>, ourIdentityPub: Buffer, ourRegistrationId: number): Array<EncryptManyItem>
 
 export declare function sessionEncryptManyAsync(items: Array<EncryptItemIn>, ourIdentityPub: Buffer, ourRegistrationId: number): Promise<Array<EncryptManyItem>>
 
