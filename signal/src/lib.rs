@@ -1,5 +1,6 @@
 pub mod appstate;
 pub mod batch;
+pub mod call_node;
 pub mod jid;
 pub mod crypto;
 pub mod packed;

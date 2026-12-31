@@ -42,7 +42,7 @@ const FRAME_MAX_PAYLOAD: usize = (1 << 24) - 1;
 const SEND_CAPACITY: usize = 512;
 /// Same depth limit the JS decoder lives with implicitly; keeps a hostile
 /// stanza from exhausting the native stack while converting.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 fn js_err(error: impl std::fmt::Display) -> napi::Error {
   napi::Error::from_reason(error.to_string())
@@ -331,7 +331,7 @@ fn node_to_js<'env>(
 /// The typed conversions (`from_unknown`) are napi-rs's checked ones: N-API
 /// itself rejects a value of the wrong type, so no `unsafe` cast is needed,
 /// and no conversion is attempted and thrown away the way `Either` would.
-fn node_from_js(obj: &Object, depth: usize) -> napi::Result<Node> {
+pub(crate) fn node_from_js(obj: &Object, depth: usize) -> napi::Result<Node> {
   if depth > MAX_DEPTH {
     return Err(js_err("node nesting too deep"));
   }

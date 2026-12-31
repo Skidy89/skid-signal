@@ -174,6 +174,19 @@ export declare function appStateIndexMac(index: Buffer, key: Buffer): Buffer
 
 export declare function appStateLthash(base: Buffer, subtract: Array<Buffer>, add: Array<Buffer>): Buffer
 
+/**
+ * Encode a stanza into the bytes `GroupSession.applyAck`, `applyInvite` and
+ * `applyUpdate` read. Takes a Baileys `BinaryNode` (fastest, no JSON) or the
+ * JSON string Baileys' `packGroupCallNode` builds.
+ */
+export declare function binaryMarshalPackedNode(node: BinaryNode | string): Buffer
+
+/**
+ * Decode packed stanza bytes into the JSON shape `binaryMarshalPackedNode`
+ * accepts. Used by Baileys' group-call tests to read back what it encoded.
+ */
+export declare function binaryUnmarshalPackedNode(data: Uint8Array): string
+
 export declare function calculateAgreement(pubKey: Buffer, privKey: Buffer): Buffer
 
 export interface DirtyRecord {
