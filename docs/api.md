@@ -22,13 +22,12 @@ Conventions used throughout:
 Contents:
 
 1. [Transport](#transport): `WireSocket`, `NoiseXxHandshake`, `FrameDecoder`,
-   `encodeFrame`, `waConnHeader`
+   `encodeFrame`
 2. [Signal sessions](#signal-sessions)
 3. [Sender keys (groups)](#sender-keys-groups)
 4. [Keys and signatures](#keys-and-signatures)
 5. [App state sync](#app-state-sync)
-6. [JIDs](#jids)
-7. [Calls (VoIP)](#calls-voip)
+6. [Calls (VoIP)](#calls-voip)
 
 ---
 
@@ -93,7 +92,7 @@ The client side of WhatsApp's Noise XX handshake.
 
 | Member | Description |
 | --- | --- |
-| `constructor(staticPrivate: Buffer, staticPublic: Buffer, clientPayload: Buffer, prologue?: Buffer)` | Your 32-byte static (Noise) key pair and the encoded `ClientPayload` protobuf. `prologue` defaults to `waConnHeader()`. Throws if `staticPublic` is not 32 bytes. |
+| `constructor(staticPrivate: Buffer, staticPublic: Buffer, clientPayload: Buffer, prologue?: Buffer)` | Your 32-byte static (Noise) key pair and the encoded `ClientPayload` protobuf. `prologue` defaults to the 4-byte WhatsApp connection header (`WA`, then the protocol version). Throws if `staticPublic` is not 32 bytes. |
 | `buildClientHello(): Buffer` | The `ClientHello` handshake message to send. |
 | `readServerHelloAndBuildClientFinish(serverHello: Buffer): Buffer` | Process the server's hello (the server certificate is checked strictly) and return the `ClientFinish` message. |
 | `finishSocket(): WireSocket` | Finish the handshake and return the `WireSocket` for the rest of the connection. The handshake object cannot be used afterwards. |
@@ -114,13 +113,8 @@ for code that handles encryption itself.
 ### `encodeFrame(payload: Buffer, header?: Buffer): Buffer`
 
 Prefix `payload` with its 3-byte length, after `header` if given (the first
-frame of a connection carries `waConnHeader()`). Throws if the payload does not
+frame of a connection carries the 4-byte connection header). Throws if the payload does not
 fit the 3-byte length (16 MiB − 1).
-
-### `waConnHeader(): Buffer`
-
-The 4-byte connection header WhatsApp expects before the first frame
-(`WA` followed by the protocol version).
 
 ---
 
@@ -173,6 +167,25 @@ interface EncryptManyItem {
 Results are in input order. A failed item has only `error` (and `msgType` /
 `registrationId` set to 0); the others are unaffected.
 
+### `sessionEncryptMany(items, ourIdentityPub, ourRegistrationId): EncryptManyItem[]`
+
+The same without the thread-pool round trip, which costs more than encrypting
+a message. Reads the buffers in place. Several items still run in parallel on
+the calling thread's pool; the event loop waits, so keep very large fan-outs on
+the async version.
+
+### `sessionEncryptPacked(record, plaintext, ourIdentityPub, ourRegistrationId): Buffer`
+
+Encrypt one message and return one buffer instead of an object, which is
+cheaper to build:
+
+```
+[u8 msgType][u32 LE registrationId][u32 LE bodyLen][body][newRecord]
+```
+
+Read it with `readUInt32LE` and `subarray`, which copy nothing. Throws on
+failure (no open session, bad record).
+
 ### `sessionDecryptPrekey(record, ourIdentity, signedPreKey, preKey, msg): PreKeyDecryptResult`
 
 ### `sessionDecryptPrekeyAsync(record, ourIdentity, signedPreKey, preKey, msg): Promise<PreKeyDecryptResult>`
@@ -218,6 +231,36 @@ interface DecryptBatchOut {
   every message with `No session ...`.
 - `pkmsg` goes through `sessionDecryptPrekey(Async)` instead.
 
+### `sessionDecryptWhisperBatch(sessions, ourIdentityPub): DecryptBatchOut[]`
+
+The same without the thread-pool round trip (see `sessionEncryptMany`).
+
+### `sessionDecryptWhisperPacked(record, msg, ourIdentityPub): Buffer`
+
+Decrypt one `msg` and return `[u32 LE plaintextLen][plaintext][newRecord]`.
+Throws on failure; the record you passed is not changed.
+
+### `class SessionCache`
+
+1:1 records kept deserialized in Rust, by address, so a message neither parses
+nor serializes its record. Encrypting or decrypting marks the record dirty;
+`takeDirty()` serializes the dirty ones for you to store. Flush after each
+burst and before closing: a record that was never flushed is lost on a crash,
+and the next message from that contact will not decrypt until WhatsApp
+retries.
+
+| Member | Description |
+| --- | --- |
+| `constructor(maxEntries = 4096)` | When full, `load` drops a clean record; a dirty one is never dropped. |
+| `size` | Records in the cache. |
+| `has(address)` | |
+| `load(address, record)` | Put a stored record in, replacing any cached one. Not dirty. Throws on a bad record. |
+| `encrypt(address, plaintext, ourIdentityPub, ourRegistrationId): Buffer` | `[u8 msgType][u32 LE registrationId][body]`. Throws if the address is not loaded. |
+| `decryptWhisper(address, msg, ourIdentityPub): Buffer` | The plaintext. A bad message throws and leaves the record as it was. |
+| `takeDirty(): { address: string; record: Buffer }[]` | Serialize the changed records and mark them clean. |
+| `get(address): Buffer \| null` | The cached record, serialized. |
+| `delete(address): boolean`, `clear()` | Drop records, pending changes included. |
+
 ### `parsePrekeyMessage(msg: Buffer): ParsedPreKeyMessage`
 
 Read the header of a `pkmsg` without decrypting it, to find which keys to load.
@@ -249,17 +292,6 @@ be parsed.
 
 ## Sender keys (groups)
 
-### `groupCreateDistributionMessage(record?: Buffer | null): GroupSkdmResult`
-
-Create (or reuse) your sender key for a group and return the
-SenderKeyDistributionMessage to send to members.
-
-```ts
-interface GroupSkdmResult { skdm: Buffer; newRecord: Buffer }
-```
-
-With an existing record, the current chain is kept and its SKDM returned.
-
 ### `groupProcessDistributionMessage(record: Buffer | null, skdm: Buffer): Buffer`
 
 Process a member's SKDM. `record` is your stored record for that
@@ -285,6 +317,18 @@ that numbers iterations that way.
 Decrypt `skmsg` ciphertexts for many group senders in one call. One entry per
 sender key (group + author), messages in arrival order. Same input and output
 shapes and rules as `sessionDecryptWhisperBatchAsync`.
+
+### `groupDecryptBatch(senders: DecryptBatchIn[]): DecryptBatchOut[]`
+
+The same without the thread-pool round trip.
+
+### `groupEncryptPacked(record, plaintext, legacyIterations?): Buffer`
+
+### `groupDecryptPacked(record, msg): Buffer`
+
+One message, one buffer: `[u32 LE len][ciphertext or plaintext][newRecord]`.
+`groupEncryptPacked` does not build an SKDM; use `groupEncryptWithSkdm` when
+members still need your key. Both throw on failure.
 
 ---
 
@@ -313,20 +357,6 @@ interface CreateKeyPair { pubKey: Buffer; privKey: Buffer }   // 33 and 32 bytes
 | `appStateLthash(base: Buffer, subtract: Buffer[], add: Buffer[]): Buffer` | Update a 128-byte LTHash: remove the `subtract` value MACs and add the `add` ones. Throws if `base` is not 128 bytes. |
 | `appStateIndexMac(index: Buffer, key: Buffer): Buffer` | HMAC-SHA256 of a mutation index. |
 | `appStateContentMac(operation: number, data: Buffer, keyId: Buffer, key: Buffer): Buffer` | Value MAC of a mutation. `operation` is 0 (SET) or 1 (REMOVE). Throws for another operation or an empty key. |
-
----
-
-## JIDs
-
-### `parseJid(value: string): ParsedJid`
-
-```ts
-interface ParsedJid { user: string; server: string; agent: number; device: number; integrator: number }
-```
-
-`parseJid('123456789012345:7@lid')` →
-`{ user: '123456789012345', server: 'lid', device: 7, agent: 0, integrator: 0 }`.
-Throws `Invalid JID` on malformed input.
 
 ---
 
@@ -382,3 +412,15 @@ stanzas and builds engines for it.
 | `applyAck(encoded)`, `applyInvite(encoded)`, `applyUpdate(encoded)` | Apply a packed stanza (format byte + node bytes). Returns a JSON string: `applied`, `transactionId`, `media`, `rekeyRequested`, `rekeyOwed`, `hasRelay`, `epochRecipients`, `members`, `participants`. Throws if the stanza belongs to another call. |
 | `createEngine(incoming, opus, video): CallEngine` | An engine configured for this group call. |
 | `pushToEngine(engine, now)` | Push roster changes into a running engine. |
+
+### `binaryMarshalPackedNode(node: BinaryNode | string): Buffer`
+
+Encode a stanza into the packed bytes `GroupSession.applyAck`, `applyInvite`
+and `applyUpdate` take. Pass the `BinaryNode` object (no JSON involved), or the
+JSON string Baileys' `packGroupCallNode` builds:
+`{ tag, attrs: [[key, { String: value }]], content: null | { Nodes } | { Bytes } | { String } }`.
+
+### `binaryUnmarshalPackedNode(data: Uint8Array): string`
+
+Decode packed stanza bytes into that JSON shape. Text content comes back as
+`Bytes`, because the wire format does not mark it as text.

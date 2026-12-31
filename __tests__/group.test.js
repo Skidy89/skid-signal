@@ -1,7 +1,7 @@
 const { lib } = require('../test/helpers')
 
 test('sender keys: distribute, encrypt, batch decrypt in any order', async () => {
-  const created = lib.groupCreateDistributionMessage(null)
+  const created = lib.groupEncryptWithSkdm(null, Buffer.alloc(0))
   const receiver = lib.groupProcessDistributionMessage(null, created.skdm)
   let sender = created.newRecord
   const cts = []
@@ -26,15 +26,17 @@ test('groupEncryptWithSkdm creates the sender key on first use and returns its S
   const [out] = await lib.groupDecryptBatchAsync([{ record: receiver, msgs: [first.ciphertext] }])
   expect(out.results[0].plaintext.toString()).toBe('primero')
 
-  // Re-creating the SKDM from an existing record keeps the same chain.
-  const again = lib.groupCreateDistributionMessage(first.newRecord)
-  const next = lib.groupEncryptWithSkdm(again.newRecord, Buffer.from('segundo'))
+  // A later message keeps the same chain, and its SKDM lets a new member in.
+  const next = lib.groupEncryptWithSkdm(first.newRecord, Buffer.from('segundo'))
   const [out2] = await lib.groupDecryptBatchAsync([{ record: out.newRecord, msgs: [next.ciphertext] }])
   expect(out2.results[0].plaintext.toString()).toBe('segundo')
+  const newcomer = lib.groupProcessDistributionMessage(null, next.skdm)
+  const [out3] = await lib.groupDecryptBatchAsync([{ record: newcomer, msgs: [next.ciphertext] }])
+  expect(out3.results[0].plaintext.toString()).toBe('segundo')
 })
 
 test('a tampered group message fails without breaking the batch', async () => {
-  const created = lib.groupCreateDistributionMessage(null)
+  const created = lib.groupEncryptWithSkdm(null, Buffer.alloc(0))
   const receiver = lib.groupProcessDistributionMessage(null, created.skdm)
   const a = lib.groupEncryptWithSkdm(created.newRecord, Buffer.from('ok'))
   const b = lib.groupEncryptWithSkdm(a.newRecord, Buffer.from('ok2'))

@@ -44,8 +44,3 @@ test('app state LTHash and key expansion match WhatsApp Web', () => {
     '1c4722420470e54e0cbc4786ff6cc9587fb0c4dfa51737b087bee2da985f6ce5'
   )
 })
-
-test('parseJid splits user, agent, device and server', () => {
-  expect(lib.parseJid('5215512345678@s.whatsapp.net')).toMatchObject({ user: '5215512345678', server: 's.whatsapp.net', device: 0 })
-  expect(lib.parseJid('123456789012345:7@lid')).toMatchObject({ user: '123456789012345', server: 'lid', device: 7 })
-})

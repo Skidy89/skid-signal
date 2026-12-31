@@ -180,7 +180,7 @@ async function openSession() {
 
 // ---- groups ----------------------------------------------------------------
 {
-  const created = lib.groupCreateDistributionMessage(null)
+  const created = lib.groupEncryptWithSkdm(null, Buffer.alloc(0))
   const recv = lib.groupProcessDistributionMessage(null, created.skdm)
   let send = created.newRecord
   const pt = rnd(200)

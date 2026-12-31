@@ -99,7 +99,11 @@ fn into_js(outs: Vec<EntryOut>) -> Vec<DecryptBatchOut> {
     .collect()
 }
 
-fn whisper_entry(record: Option<&[u8]>, msgs: &[Vec<u8>], ours: &[u8]) -> EntryOut {
+fn whisper_entry<M: AsRef<[u8]> + Sync>(
+  record: Option<&[u8]>,
+  msgs: &[M],
+  ours: &[u8],
+) -> EntryOut {
   let fail_all = |e: String| EntryOut {
     results: msgs.iter().map(|_| Err(e.clone())).collect(),
     new_record: None,
@@ -117,7 +121,8 @@ fn whisper_entry(record: Option<&[u8]>, msgs: &[Vec<u8>], ours: &[u8]) -> EntryO
     .map(|msg| {
       // keep-on-error variant: a bad message must not disturb the state the
       // next message of the same sender decrypts against.
-      let r = session_cipher::decrypt_whisper_message(&mut rec, ours, msg).map_err(|e| e.to_string());
+      let r = session_cipher::decrypt_whisper_message(&mut rec, ours, msg.as_ref())
+        .map_err(|e| e.to_string());
       any_ok |= r.is_ok();
       r
     })
@@ -128,7 +133,7 @@ fn whisper_entry(record: Option<&[u8]>, msgs: &[Vec<u8>], ours: &[u8]) -> EntryO
   }
 }
 
-fn group_entry(record: Option<&[u8]>, msgs: &[Vec<u8>]) -> EntryOut {
+fn group_entry<M: AsRef<[u8]> + Sync>(record: Option<&[u8]>, msgs: &[M]) -> EntryOut {
   let mut rec = match record {
     Some(b) => match group::deserialize_record(b) {
       Ok(r) => r,
@@ -146,7 +151,7 @@ fn group_entry(record: Option<&[u8]>, msgs: &[Vec<u8>]) -> EntryOut {
   let results = msgs
     .iter()
     .map(|msg| {
-      let r = group::decrypt(&mut rec, msg).map_err(|e| e.to_string());
+      let r = group::decrypt(&mut rec, msg.as_ref()).map_err(|e| e.to_string());
       any_ok |= r.is_ok();
       r
     })
@@ -228,4 +233,46 @@ pub fn group_decrypt_batch_async(senders: Vec<DecryptBatchIn>) -> AsyncTask<Grou
   AsyncTask::new(GroupDecryptBatchTask {
     entries: owned(&senders),
   })
+}
+
+/// `sessionDecryptWhisperBatchAsync` without the async round trip, which costs
+/// more than decrypting a message. The calling thread waits; several entries
+/// are spread over the rayon pool, as in the async version.
+#[napi]
+pub fn session_decrypt_whisper_batch(
+  sessions: Vec<DecryptBatchIn>,
+  our_identity_pub: Buffer,
+) -> Vec<DecryptBatchOut> {
+  let ours: &[u8] = &our_identity_pub;
+  let one = |e: &DecryptBatchIn| {
+    let msgs: Vec<&[u8]> = e.msgs.iter().map(|m| m.as_ref()).collect();
+    whisper_entry(record_of(e), &msgs, ours)
+  };
+  into_js(if sessions.len() > 1 {
+    sessions.par_iter().map(one).collect()
+  } else {
+    sessions.iter().map(one).collect()
+  })
+}
+
+/// `groupDecryptBatchAsync` without the async round trip; see
+/// `sessionDecryptWhisperBatch`.
+#[napi]
+pub fn group_decrypt_batch(senders: Vec<DecryptBatchIn>) -> Vec<DecryptBatchOut> {
+  let one = |e: &DecryptBatchIn| {
+    let msgs: Vec<&[u8]> = e.msgs.iter().map(|m| m.as_ref()).collect();
+    group_entry(record_of(e), &msgs)
+  };
+  into_js(if senders.len() > 1 {
+    senders.par_iter().map(one).collect()
+  } else {
+    senders.iter().map(one).collect()
+  })
+}
+
+fn record_of(entry: &DecryptBatchIn) -> Option<&[u8]> {
+  match &entry.record {
+    Some(Either::A(r)) => Some(r.as_ref()),
+    _ => None,
+  }
 }

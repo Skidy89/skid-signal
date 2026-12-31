@@ -245,46 +245,75 @@ impl Task for SessionEncryptManyTask {
       self
         .items
         .par_iter()
-        .map(
-          |(record, plaintext)| -> std::result::Result<SessionEncryptOut, String> {
-            let mut rec = SessionRecord::deserialize(record).map_err(|e| e.to_string())?;
-            let out = session_cipher::encrypt(&mut rec, ident, reg, plaintext)
-              .map_err(|e| e.to_string())?;
-            Ok(SessionEncryptOut {
-              msg_type: u32::from(out.msg_type),
-              body: out.body.into(),
-              registration_id: out.registration_id,
-              new_record: rec.serialize().into(),
-            })
-          },
-        )
+        .map(|(record, plaintext)| encrypt_one(record, plaintext, ident, reg))
         .collect(),
     )
   }
 
   fn resolve(&mut self, _env: Env, outs: Self::Output) -> napi::Result<Self::JsValue> {
-    Ok(
-      outs
-        .into_iter()
-        .map(|r| match r {
-          Ok(o) => EncryptManyItem {
-            msg_type: o.msg_type,
-            body: Some(o.body.into()),
-            registration_id: o.registration_id,
-            new_record: Some(o.new_record.into()),
-            error: None,
-          },
-          Err(e) => EncryptManyItem {
-            msg_type: 0,
-            body: None,
-            registration_id: 0,
-            new_record: None,
-            error: Some(e),
-          },
-        })
-        .collect(),
-    )
+    Ok(encrypt_items_to_js(outs))
   }
+}
+
+fn encrypt_one(
+  record: &[u8],
+  plaintext: &[u8],
+  ident: &[u8],
+  reg: u32,
+) -> std::result::Result<SessionEncryptOut, String> {
+  let mut rec = SessionRecord::deserialize(record).map_err(|e| e.to_string())?;
+  let out = session_cipher::encrypt(&mut rec, ident, reg, plaintext).map_err(|e| e.to_string())?;
+  Ok(SessionEncryptOut {
+    msg_type: u32::from(out.msg_type),
+    body: out.body.into(),
+    registration_id: out.registration_id,
+    new_record: rec.serialize().into(),
+  })
+}
+
+fn encrypt_items_to_js(
+  outs: Vec<std::result::Result<SessionEncryptOut, String>>,
+) -> Vec<EncryptManyItem> {
+  outs
+    .into_iter()
+    .map(|r| match r {
+      Ok(o) => EncryptManyItem {
+        msg_type: o.msg_type,
+        body: Some(o.body.into()),
+        registration_id: o.registration_id,
+        new_record: Some(o.new_record.into()),
+        error: None,
+      },
+      Err(e) => EncryptManyItem {
+        msg_type: 0,
+        body: None,
+        registration_id: 0,
+        new_record: None,
+        error: Some(e),
+      },
+    })
+    .collect()
+}
+
+/// `sessionEncryptManyAsync` without the async round trip. Encrypting one
+/// message is a few microseconds of work, while handing it to the thread pool
+/// and back costs several times that. The calling thread waits for the result:
+/// one item is encrypted right there, several are spread over the rayon pool.
+/// Reads the buffers in place instead of copying them. Keep very large
+/// fan-outs on the async version, since this one holds the event loop.
+#[napi]
+pub fn session_encrypt_many(
+  items: Vec<EncryptItemIn>,
+  our_identity_pub: Buffer,
+  our_registration_id: u32,
+) -> Vec<EncryptManyItem> {
+  let ident: &[u8] = &our_identity_pub;
+  let one = |i: &EncryptItemIn| encrypt_one(&i.record, &i.plaintext, ident, our_registration_id);
+  encrypt_items_to_js(if items.len() > 1 {
+    items.par_iter().map(one).collect()
+  } else {
+    items.iter().map(one).collect()
+  })
 }
 
 #[napi(ts_return_type = "Promise<Array<EncryptManyItem>>")]
