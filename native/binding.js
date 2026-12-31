@@ -786,6 +786,7 @@ module.exports.RelayChannel = nativeBinding.RelayChannel
 module.exports.WireSocket = nativeBinding.WireSocket
 module.exports.SessionCache = nativeBinding.SessionCache
 module.exports.appStateContentMac = nativeBinding.appStateContentMac
+module.exports.appStateDecryptMutations = nativeBinding.appStateDecryptMutations
 module.exports.appStateExpandKeys = nativeBinding.appStateExpandKeys
 module.exports.appStateIndexMac = nativeBinding.appStateIndexMac
 module.exports.appStateLthash = nativeBinding.appStateLthash
