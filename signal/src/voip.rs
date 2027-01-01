@@ -4,7 +4,6 @@ use wacore_voip::voip::{
   AudioConfig, AudioFormat, CallConfig, CallDirection, CallEngine as CoreCallEngine, CallEvent,
   Input, Output, TxIdSource, NEVER,
 };
-use zeroize::Zeroize;
 
 fn js_err(error: impl std::fmt::Display) -> napi::Error {
   napi::Error::from_reason(error.to_string())
@@ -352,16 +351,14 @@ impl CallEngine {
   pub fn apply_group_epoch(
     &mut self,
     transaction_id: u32,
-    epoch_key: Buffer,
+    epoch_key: &[u8],
   ) -> napi::Result<String> {
-    let mut epoch_key = epoch_key.to_vec();
-    let result = self
+    // Borrowed, not copied: a Rust-side copy of the epoch key would be one more secret to wipe.
+    self
       .inner
-      .apply_group_raw_epoch(transaction_id, &epoch_key)
+      .apply_group_raw_epoch(transaction_id, epoch_key)
       .map(|result| format!("{result:?}"))
-      .map_err(js_err);
-    epoch_key.zeroize();
-    result
+      .map_err(js_err)
   }
 
   #[napi]
@@ -392,4 +389,45 @@ fn as_millis(value: f64, name: &str) -> napi::Result<u64> {
     )));
   }
   Ok(value as u64)
+}
+
+#[cfg(test)]
+mod tests {
+  use wacore_voip::voip::mlow::{MlowDecoder, MlowEncoder};
+
+  /// FNV-1a over every encoded byte and every decoded sample of a deterministic 60-frame stream.
+  /// The MLow codec is a bit-exact port, so any speed change must leave this value untouched.
+  fn mlow_stream_digest() -> u64 {
+    let mut digest: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |value: u64| digest = (digest ^ value).wrapping_mul(0x0100_0000_01b3);
+    let mut encoder = MlowEncoder::new();
+    let mut decoder = MlowDecoder::new();
+    let mut packet = Vec::new();
+    let mut seed: u32 = 12_345;
+    for frame in 0..60 {
+      let pcm: Vec<i16> = (0..960)
+        .map(|i| {
+          seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+          let noise = i32::from((seed >> 16) as i16) / 16;
+          let t = (frame * 960 + i) as f32;
+          let tone = (8000.0 * (t * 0.07).sin() * (1.0 + 0.5 * (t * 0.0013).sin())) as i32;
+          (tone + noise).clamp(-32_768, 32_767) as i16
+        })
+        .collect();
+      encoder
+        .encode_i16_into(&pcm, &mut packet)
+        .expect("one 60 ms frame");
+      packet.iter().for_each(|&byte| mix(u64::from(byte)));
+      decoder
+        .decode(&packet)
+        .iter()
+        .for_each(|sample| mix(u64::from(sample.to_bits())));
+    }
+    digest
+  }
+
+  #[test]
+  fn mlow_stream_is_bit_exact() {
+    assert_eq!(mlow_stream_digest(), 0x3a81_dfd9_24f8_b8bf);
+  }
 }

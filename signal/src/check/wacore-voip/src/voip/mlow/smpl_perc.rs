@@ -559,25 +559,9 @@ fn fft_rec(
   scratch: &mut [Cpx],
   tw: &FftTwiddles,
 ) {
-  // Past the last split level the chain terminates in its prime base: the naive O(n^2) DFT.
+  // Past the last split level the chain terminates in its prime base.
   let Some(lvl) = tw.levels.get(depth) else {
-    let n = tw.base_n;
-    if n <= 1 {
-      // A length-1 transform is the identity. `FftTwiddles::new(1)` splits nothing and builds
-      // no base table, so this must return before indexing one -- the guard the pre-plan
-      // recursion carried as its `n == 1` arm.
-      out[0] = x[0];
-      return;
-    }
-    let bt = &tw.base;
-    for k in 0..n {
-      let mut acc = Cpx::zero();
-      let row = k * n;
-      for j in 0..n {
-        acc = acc.add(x[j * stride].mul(bt[row + j]));
-      }
-      out[k] = acc;
-    }
+    base_transform(x, stride, out, tw);
     return;
   };
   let (n, p, m) = (lvl.n, lvl.p, lvl.m);
@@ -588,15 +572,59 @@ fn fft_rec(
     fft_rec(&x[q * stride..], stride * p, depth + 1, dst, rest, tw);
   }
   // Combine: out[k] = sum_q twiddle(q,k) * sub_q[k mod m], with the radix-p butterfly.
-  let ct = &lvl.tw;
-  for k in 0..n {
-    let kmod = k % m;
-    let mut acc = Cpx::zero();
-    let row = k * p;
-    for q in 0..p {
-      acc = acc.add(sub[q * m + kmod].mul(ct[row + q]));
+  match p {
+    2 => combine::<2>(sub, out, &lvl.tw, m),
+    3 => combine::<3>(sub, out, &lvl.tw, m),
+    _ => unreachable!("FFT lengths factor into 2 and 3 only, got radix {p}"),
+  }
+}
+
+/// The radix-`P` combine for the two radices the production lengths (512, 576) factor into. Output `k` lies in
+/// block `k / m` at offset `k % m`, so walking the blocks yields `k mod m` without a division per
+/// bin, and a constant `P` lets the compiler unroll the butterfly. The sum still starts from zero
+/// and adds the `P` products in `q` order, so every bin is bit-identical to the generic loop.
+#[inline]
+fn combine<const P: usize>(sub: &[Cpx], out: &mut [Cpx], tw: &[Cpx], m: usize) {
+  for (out_block, tw_block) in out.chunks_exact_mut(m).zip(tw.chunks_exact(m * P)) {
+    for (kmod, (dst, row)) in out_block
+      .iter_mut()
+      .zip(tw_block.chunks_exact(P))
+      .enumerate()
+    {
+      let mut acc = Cpx::zero();
+      for q in 0..P {
+        acc = acc.add(sub[q * m + kmod].mul(row[q]));
+      }
+      *dst = acc;
     }
-    out[k] = acc;
+  }
+}
+
+/// The naive O(n^2) DFT of the prime length the chain terminates in.
+#[inline]
+fn base_transform(x: &[Cpx], stride: usize, out: &mut [Cpx], tw: &FftTwiddles) {
+  let n = tw.base_n;
+  match n {
+    // A length-1 transform is the identity. `FftTwiddles::new(1)` splits nothing and builds no
+    // base table, so this must return before indexing one.
+    0 | 1 => out[0] = x[0],
+    2 => base_dft::<2>(x, stride, out, &tw.base),
+    3 => base_dft::<3>(x, stride, out, &tw.base),
+    _ => unreachable!("FFT lengths factor into 2 and 3 only, got prime base {n}"),
+  }
+}
+
+/// The naive prime-length base DFT for a constant length, unrolled; same summation order as the
+/// generic loop it stands in for.
+#[inline]
+fn base_dft<const N: usize>(x: &[Cpx], stride: usize, out: &mut [Cpx], bt: &[Cpx]) {
+  let input: [Cpx; N] = core::array::from_fn(|j| x[j * stride]);
+  for (dst, row) in out.iter_mut().zip(bt.chunks_exact(N)) {
+    let mut acc = Cpx::zero();
+    for j in 0..N {
+      acc = acc.add(input[j].mul(row[j]));
+    }
+    *dst = acc;
   }
 }
 
