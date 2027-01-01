@@ -37,7 +37,7 @@ export declare class CallEngine {
   disableVideo(): void
   isVideoEnabled(): boolean
   rekeyRecv(answeringPeerLid: string): boolean
-  applyGroupEpoch(transactionId: number, epochKey: Buffer): string
+  applyGroupEpoch(transactionId: number, epochKey: Uint8Array): string
   isAllocated(): boolean
   isTerminated(): boolean
   lastTimeout(): number | null
